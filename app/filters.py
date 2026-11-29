@@ -9,6 +9,8 @@ FIELDS = {
     "root_folder": {"label": "Root folder", "apps": ["sonarr", "radarr"]},
     "quality_profile": {"label": "Quality profile", "apps": ["sonarr", "radarr"]},
     "network": {"label": "Network / studio", "apps": ["sonarr", "radarr"]},
+    "audio_language": {"label": "Has audio language", "apps": ["sonarr", "radarr"], "list": True},
+    "subtitle_language": {"label": "Has subtitle language", "apps": ["sonarr", "radarr"], "list": True},
     "year": {"label": "Year", "apps": ["sonarr", "radarr"], "number": True},
     "title": {"label": "Title", "apps": ["sonarr", "radarr"]},
     "status": {"label": "Language status", "apps": ["sonarr", "radarr"],

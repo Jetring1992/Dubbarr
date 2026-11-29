@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import langs %}
 {% block title %}{{ item.title }}{% endblock %}
 {% block content %}
 <a href="/{{ 'series' if app_name == 'sonarr' else 'movies' }}" style="font-size:13px">← {{ 'Series' if app_name == 'sonarr' else 'Movies' }}</a>
@@ -19,9 +20,44 @@
   </div>
 </div>
 
+{% if summary.files %}
+<section class="card pad" aria-label="Languages" style="display:flex;flex-direction:column;gap:10px">
+  <div class="bar"><h2><span class="cdot {{ item.lang_state or 'none' }}"></span>Languages across {{ summary.files }} file{{ 's' if summary.files != 1 }}</h2>
+    <span class="sub" style="margin-left:auto">Primary: {{ flags.lang_name }}{% if flags.secondary %} · Secondary: {{ flags.secondary|map('langname')|join(', ') }}{% endif %}</span></div>
+  <div class="row" style="padding:0;flex-wrap:wrap"><b style="width:90px">Audio</b>
+    {% for code, n in summary.audio %}<span class="lb {{ 'lp' if code == flags.primary else ('ls' if code in flags.secondary else ('lu' if not code else 'lo')) }}" title="{{ code|langname if code else 'No language tag' }}">{{ (code|langname if code else 'Untagged') }} · {{ n }}/{{ summary.files }}</span>{% else %}<span class="sub">none reported</span>{% endfor %}</div>
+  <div class="row" style="padding:0;flex-wrap:wrap"><b style="width:90px">Subtitles</b>
+    {% for code, n in summary.subs %}<span class="lb {{ 'lp' if code == flags.primary else ('ls' if code in flags.secondary else ('lu' if not code else 'lo')) }}">{{ (code|langname if code else 'Untagged') }} · {{ n }}/{{ summary.files }}</span>{% else %}<span class="sub">none</span>{% endfor %}</div>
+</section>
+{% endif %}
 <div class="split">
   <div class="wide" style="display:flex;flex-direction:column;gap:16px">
-    {% if not slots %}<div class="card empty">No files checked yet. {% if item.monitored %}A scan is on its way.{% else %}Turn on monitoring to check this one.{% endif %}</div>{% endif %}
+    {% if not slots %}
+    <section class="card tablewrap" aria-label="Languages on disk">
+      <div class="bar" style="padding:16px 20px">
+        <h2>Languages on disk</h2>
+        <span style="font-size:12px;color:var(--muted)">{% if item.monitored %}A scan is on its way.{% else %}Not monitored: read-only preview. Nothing gets changed until you turn monitoring on.{% endif %}</span>
+      </div>
+      {% if preview_error %}<div class="empty">{{ preview_error }}</div>
+      {% elif preview %}
+      {% set missing = preview|rejectattr('has_primary')|list|length %}
+      <div class="sub" style="padding:0 20px 12px">{{ preview|length }} file{{ 's' if preview|length != 1 }} · {{ preview|length - missing }} with {{ flags.lang_name }} audio{% if missing %} · <span style="color:#f5b06a">{{ missing }} without</span>{% endif %}</div>
+      <table>
+        <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio</th><th>Subtitles</th><th>Release</th></tr></thead>
+        <tbody>
+        {% for r in preview %}
+          <tr>
+            <td class="mono" style="color:var(--muted)">{{ r.label }}</td>
+            <td>{{ langs(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}</span>{% endif %}</td>
+            <td>{{ langs(r.subs, flags.primary, flags.secondary, 'none') }}</td>
+            <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{{ r.release }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<div class="empty">No files yet.</div>{% endif %}
+    </section>
+    {% endif %}
     {% for season, rows in seasons.items() %}
     <section class="card tablewrap" aria-label="Season {{ season }}">
       <div class="bar" style="padding:16px 20px">
@@ -29,13 +65,14 @@
         <span style="font-size:12px;color:var(--muted)">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|selectattr('status','equalto','ok')|list|length }} {{ flags.lang_name }} ✓</span>
       </div>
       <table>
-        <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio tracks</th><th>Result</th><th>Release</th><th></th></tr></thead>
+        <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio tracks</th><th>Subtitles</th><th>Result</th><th>Release</th><th></th></tr></thead>
         <tbody>
         {% for s in rows %}
           {% set st = STATUS.get(s.status, STATUS.unscanned) %}
           <tr>
             <td class="mono" style="color:var(--muted)">{{ s.label }}</td>
             <td>{% for t in s.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}{% if t.whisper %} {{ (t.whisper.conf * 100)|round|int }}%{% endif %}</span>{% else %}<span style="color:var(--dim)">—</span>{% endfor %}</td>
+            <td>{{ langs(s.subs|jload, flags.primary, flags.secondary, 'none') }}</td>
             <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
               <div class="sub">{{ s.detail or '' }}</div>
               {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>

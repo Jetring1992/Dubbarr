@@ -60,8 +60,12 @@ def conn():
                          ("secondary_languages", "TEXT"), ("strip", "INTEGER DEFAULT 0")):
             if col not in cols:
                 _conn.execute(f"ALTER TABLE filters ADD COLUMN {col} {ddl}")
+        icols = {r[1] for r in _conn.execute("PRAGMA table_info(items)")}
+        for col, ddl in (("audio_langs", "TEXT"), ("sub_langs", "TEXT"), ("langs_at", "REAL"), ("lang_state", "TEXT")):
+            if col not in icols:
+                _conn.execute(f"ALTER TABLE items ADD COLUMN {col} {ddl}")
         scols = {r[1] for r in _conn.execute("PRAGMA table_info(slots)")}
-        for col, ddl in (("strip_state", "TEXT"), ("strip_file_id", "INTEGER"), ("added_at", "REAL")):
+        for col, ddl in (("strip_state", "TEXT"), ("strip_file_id", "INTEGER"), ("added_at", "REAL"), ("subs", "TEXT")):
             if col not in scols:
                 _conn.execute(f"ALTER TABLE slots ADD COLUMN {col} {ddl}")
         _conn.commit()

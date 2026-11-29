@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import langs %}
 {% block title %}{{ page_title }}{% endblock %}
 {% block content %}
 <div class="bar">
@@ -18,6 +19,10 @@
       <option value="monitored" {{ 'selected' if show == 'monitored' }}>Monitored</option>
       <option value="unmonitored" {{ 'selected' if show == 'unmonitored' }}>Unmonitored</option>
     </select>
+    <div class="seg" role="group" aria-label="View">
+      <a class="btn sm {{ 'acc' if view == 'posters' }}" href="?view=posters{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Posters</a>
+      <a class="btn sm {{ 'acc' if view == 'table' }}" href="?view=table{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Table</a>
+    </div>
     <button class="btn pri" data-post="/api/scan" data-done="Full scan queued">Scan monitored</button>
   </div>
 </div>
@@ -35,6 +40,15 @@
   <a class="stat" href="?status=review{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Needs review</span><b style="color:#d4bcff">{{ stats.review }}</b></a>
 </div>
 
+{% set base = '?view=' ~ view ~ ('&filter=' ~ flt.id if flt else '') %}
+<div class="legend">
+  <span>Primary language ({{ default_lang() }} unless a filter says otherwise):</span>
+  <a href="{{ base }}&lang=green" class="{{ 'on' if lstate == 'green' }}"><span class="cdot green"></span>Has it · {{ states.green }}</a>
+  <a href="{{ base }}&lang=yellow" class="{{ 'on' if lstate == 'yellow' }}"><span class="cdot yellow"></span>Unknown · {{ states.yellow }}</a>
+  <a href="{{ base }}&lang=red" class="{{ 'on' if lstate == 'red' }}"><span class="cdot red"></span>Missing · {{ states.red }}</a>
+  {% if lstate %}<a href="{{ base }}">Show all</a>{% endif %}
+</div>
+<div class="sub" style="margin:-6px 0 0">Languages: <span class="lb lp">Primary</span><span class="lb ls">Secondary</span><span class="lb lo">Other</span><span class="lb lu">UND</span> = no language tag. Shown for every {{ 'show' if app_name == 'sonarr' else 'movie' }}, monitored or not; read from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} without touching your files.</div>
 <div class="selbar">
   <span class="selcount" style="font-weight:600;color:var(--acc-text)">0 selected</span>
   <button class="btn sm" data-bulk="monitor" data-app="{{ app_name }}">Monitor</button>
@@ -45,6 +59,23 @@
   <span style="margin-left:auto;font-size:12px;color:#9fb3ad">{% if flt %}Filter “{{ flt.name }}” · {% endif %}{{ items|length }} of {{ total }} shown</span>
 </div>
 
+{% if view == 'posters' %}
+  {% if items %}
+  <div class="posters">
+    {% for i in items %}
+    <a class="poster" href="/item/{{ app_name }}/{{ i.item_id }}" title="{{ i.title }}">
+      <div class="img">
+        <img src="/poster/{{ app_name }}/{{ i.item_id }}" alt="" loading="lazy">
+        <span class="corner {{ i.lang_state or 'none' }}" aria-label="{{ {'green':'Has primary language','yellow':'Unknown','red':'Missing primary language'}.get(i.lang_state, 'No files') }}"></span>
+        {% if not i.monitored %}<span class="unmon">Not monitored</span>{% endif %}
+      </div>
+      <span class="t">{{ i.title }}</span>
+      <span>{{ langs(i.audio[:4], i.primary, i.secondary, '') }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}<div class="card empty">Nothing here yet.</div>{% endif %}
+{% else %}
 <div class="card tablewrap">
   {% if items %}
   <table>
@@ -54,7 +85,8 @@
       <th>Title</th>
       <th>Files</th>
       <th>Language status</th>
-      <th>Audio found</th>
+      <th>Audio</th>
+      <th>Subtitles</th>
       <th>Last scan</th>
       <th>Tags</th>
     </tr></thead>
@@ -64,11 +96,12 @@
       <tr>
         <td><input type="checkbox" class="rowcheck" value="{{ i.item_id }}" data-app="{{ app_name }}" aria-label="Select {{ i.title }}"></td>
         <td><label class="toggle"><input type="checkbox" class="mon-toggle" data-app="{{ app_name }}" data-id="{{ i.item_id }}" {{ 'checked' if i.monitored }} aria-label="Monitor {{ i.title }}"><span></span></label></td>
-        <td><a href="/item/{{ app_name }}/{{ i.item_id }}" style="color:var(--text);font-weight:600">{{ i.title }}</a>
+        <td><span class="cdot {{ i.lang_state or 'none' }}" title="{{ {'green':'Has primary language','yellow':'Unknown','red':'Missing primary language'}.get(i.lang_state, 'No files') }}"></span><a href="/item/{{ app_name }}/{{ i.item_id }}" style="color:var(--text);font-weight:600">{{ i.title }}</a>
           <div class="sub">{{ i.year or '' }}{% if i.m.series_type %} · {{ i.m.series_type|capitalize }}{% endif %}{% if i.m.seasons %} · {{ i.m.seasons }} season{{ 's' if i.m.seasons != 1 }}{% endif %}</div></td>
         <td style="color:#b8bec6">{% if app_name == 'sonarr' %}{{ i.m.episode_files or 0 }}/{{ i.m.episodes or 0 }}{% else %}{{ 'Yes' if i.m.has_file else '—' }}{% endif %}</td>
         <td>{% if i.monitored %}<span class="badge b-{{ st[1] }}">{{ st[0].format(i.ln) }}</span>{% else %}<span class="badge b-off">Not monitored</span>{% endif %}</td>
-        <td class="mono" style="color:#b8bec6">{{ i.audio_summary or '—' }}</td>
+        <td>{{ langs(i.audio, i.primary, i.secondary, '—' if i.langs_at else 'checking…') }}</td>
+        <td>{{ langs(i.subs, i.primary, i.secondary, 'none' if i.langs_at else '') }}</td>
         <td style="color:var(--muted);font-size:13px">{{ i.last_scan|ago }}</td>
         <td style="font-size:12px;color:var(--muted)">{{ i.m.tag|join(', ') }}</td>
       </tr>
@@ -79,4 +112,5 @@
   <div class="empty">Nothing here yet.{% if apps[app_name] %} The library syncs from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} on the first scan, or <a href="#" data-post="/api/sync" data-done="Syncing">sync now</a>.{% endif %}</div>
   {% endif %}
 </div>
+{% endif %}
 {% endblock %}

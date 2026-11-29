@@ -77,6 +77,22 @@ def _ep_label(eps):
     return s
 
 
+def _file_langs(f):
+    """(audio codes, subtitle codes) Sonarr/Radarr recorded for one file. '' = untagged."""
+    mi = f.get("mediaInfo") or {}
+    audio = [languages.canonical(c) for c in lang.parse_api_languages(mi.get("audioLanguages") or "")]
+    subs = [languages.canonical(c) for c in lang.parse_api_languages(mi.get("subtitles") or "")]
+    return audio, subs
+
+
+def _ordered(codes):
+    out = []
+    for c in codes:
+        if c not in out:
+            out.append(c)
+    return out
+
+
 def _added_at(f):
     try:
         return datetime.fromisoformat(str(f.get("dateAdded")).replace("Z", "+00:00")).timestamp()
@@ -172,6 +188,37 @@ class Engine:
             self.job_sync(app)
             for it in db.q("SELECT item_id FROM items WHERE app=? AND monitored=1", (app,)):
                 self.job_scan_item(app, it["item_id"])
+            if app == "sonarr":  # languages for shows Dubbarr isn't monitoring (read-only, every 6 h)
+                for it in db.q("SELECT item_id FROM items WHERE app='sonarr' AND monitored=0 "
+                               "AND (langs_at IS NULL OR langs_at<?)", (now() - 6 * 3600,)):
+                    self.job_survey("sonarr", it["item_id"])
+
+    def job_survey(self, app, item_id):
+        """Record which audio/subtitle languages an item's files have. Reads Sonarr/Radarr only."""
+        self._store_langs(app, item_id, arr.client(app).files(item_id))
+
+    def _store_langs(self, app, item_id, files):
+        row = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not row:
+            return
+        primary = filters.item_flags(row)["primary"]
+        audio, subs, states = [], [], []
+        for f in files:
+            a, s = _file_langs(f)
+            audio += a
+            subs += s
+            # per file: has primary → green; untagged/unknown audio → yellow; otherwise → red
+            states.append("green" if primary in a else ("yellow" if (not a or "" in a) else "red"))
+        audio, subs = _ordered(audio), _ordered(subs)
+        state = "red" if "red" in states else "yellow" if "yellow" in states else "green" if states else "none"
+        meta = db.jload(row["meta"], {}) or {}
+        meta["audio_language"] = [languages.name(c).lower() for c in audio if c]
+        meta["subtitle_language"] = [languages.name(c).lower() for c in subs if c]
+        db.x("UPDATE items SET audio_langs=?, sub_langs=?, langs_at=?, meta=? WHERE app=? AND item_id=?",
+             (json.dumps(audio), json.dumps(subs), now(), json.dumps(meta), app, item_id))
+        # monitored items with checked files get their colour from the checks (Whisper included) instead
+        if not db.q1("SELECT 1 FROM slots WHERE app=? AND item_id=?", (app, item_id)):
+            db.x("UPDATE items SET lang_state=? WHERE app=? AND item_id=?", (state, app, item_id))
 
     def job_sync(self, app):
         """Pull the library from Sonarr/Radarr and apply auto-monitor filters to new items."""
@@ -187,6 +234,11 @@ class Engine:
             seen.add(iid)
             meta = _meta(app, raw, tags, profiles)
             existing = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, iid))
+            if existing:  # language info comes from file surveys; keep it across syncs
+                old = db.jload(existing["meta"], {}) or {}
+                for k in ("audio_language", "subtitle_language"):
+                    if k in old:
+                        meta[k] = old[k]
             title = raw.get("title", "")
             if existing:
                 db.x("UPDATE items SET title=?, sort_title=?, year=?, meta=? WHERE app=? AND item_id=?",
@@ -194,6 +246,9 @@ class Engine:
             else:
                 db.x("INSERT INTO items (app, item_id, title, sort_title, year, meta, first_seen) VALUES (?,?,?,?,?,?,?)",
                      (app, iid, title, raw.get("sortTitle") or title.lower(), raw.get("year"), json.dumps(meta), now()))
+            if app == "radarr":  # the movie list already carries the file's languages
+                mf = raw.get("movieFile")
+                self._store_langs(app, iid, [mf] if mf else [])
             item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, iid))
             # auto-monitor: only items the user hasn't set by hand
             if item["monitor_source"] != "manual" and not item["monitored"]:
@@ -214,6 +269,8 @@ class Engine:
         item = db.q1("SELECT monitored FROM items WHERE app=? AND item_id=?", (app, item_id))
         if item and item["monitored"]:
             self.job_scan_item(app, item_id)
+        elif item:
+            self.job_survey(app, item_id)
 
     def job_scan_item(self, app, item_id, force=False):
         c = arr.client(app)
@@ -222,6 +279,7 @@ class Engine:
             return
         flags = filters.item_flags(item)
         files = c.files(item_id)
+        self._store_langs(app, item_id, files)
         current = {}
         if app == "sonarr":
             eps = c.episodes(item_id)
@@ -267,7 +325,8 @@ class Engine:
         langs = (f.get("mediaInfo") or {}).get("audioLanguages") or ""
         new_file = not prev or prev["file_id"] != f["id"]
         if prev and not new_file and not force and prev["status"] != "unscanned":
-            db.x("UPDATE slots SET last_scan=? WHERE app=? AND slot_id=?", (now(), app, slot_id))
+            db.x("UPDATE slots SET last_scan=?, subs=? WHERE app=? AND slot_id=?",
+                 (now(), json.dumps(_file_langs(f)[1]), app, slot_id))
             return
         result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"], wanted=flags["languages"])
         ln = flags["lang_name"]
@@ -297,7 +356,8 @@ class Engine:
                    replacing_since=None, last_scan=now(), updated_at=now(),
                    strip_state=prev["strip_state"] if prev and not new_file else None,
                    strip_file_id=prev["strip_file_id"] if prev and not new_file else None,
-                   added_at=_added_at(f) if new_file or not prev else prev["added_at"])
+                   added_at=_added_at(f) if new_file or not prev else prev["added_at"],
+                   subs=json.dumps(_file_langs(f)[1]))
         cols = ",".join(row)
         db.x(f"INSERT OR REPLACE INTO slots ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
 
@@ -350,8 +410,13 @@ class Engine:
                 lab = t["label"].split(" → ")[-1].rstrip("?")
                 if lab not in labels:
                     labels.append(lab)
+        colour = {"ok": "green", "review": "yellow", "unscanned": "yellow"}
+        states = [colour.get(s["status"], "red") for s in slots]
+        state = "red" if "red" in states else "yellow" if "yellow" in states else "green" if states else None
         db.x("UPDATE items SET status=?, file_count=?, audio_summary=?, last_scan=? WHERE app=? AND item_id=?",
              (status, len(slots), " · ".join(labels[:5]), now(), app, item_id))
+        if state:
+            db.x("UPDATE items SET lang_state=? WHERE app=? AND item_id=?", (state, app, item_id))
 
     # ------------------------------------------------------------- replacing
     def _find_grab(self, app, history, slot):

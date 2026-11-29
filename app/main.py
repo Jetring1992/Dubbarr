@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -270,6 +270,9 @@ def library(request, app_name, page_title):
         items = [i for i in items if q in (i["title"] or "").lower()]
     if status:
         items = [i for i in items if i["status"] == status]
+    lstate = request.query_params.get("lang") or ""
+    if lstate in ("green", "yellow", "red", "none"):
+        items = [i for i in items if (i.get("lang_state") or "none") == lstate]
     if show == "monitored":
         items = [i for i in items if i["monitored"]]
     elif show == "unmonitored":
@@ -277,13 +280,23 @@ def library(request, app_name, page_title):
     flist = filters.all_filters()
     for i in items:
         i["m"] = db.jload(i["meta"], {}) or {}
-        i["ln"] = filters.item_flags(i, flist)["lang_name"]
+        fl = filters.item_flags(i, flist)
+        i["ln"], i["primary"], i["secondary"] = fl["lang_name"], fl["primary"], fl["secondary"]
+        i["audio"] = db.jload(i.get("audio_langs"), []) or []
+        i["subs"] = db.jload(i.get("sub_langs"), []) or []
     mon = [i for i in items if i["monitored"]]
     stats = {k: sum(1 for i in mon if i["status"] == k) for k in ("ok", "missing", "replacing", "waiting", "review", "gave_up")}
     stats["monitored"] = len(mon)
-    return render(request, "library.html", app_name=app_name, page_title=page_title, items=items[:2000],
+    view = "posters" if request.query_params.get("view") == "posters" else "table"
+    if not request.query_params.get("view") and request.cookies.get("dubbarr_view") == "posters":
+        view = "posters"
+    states = {k: sum(1 for i in items if i.get("lang_state") == k) for k in ("green", "yellow", "red")}
+    resp = render(request, "library.html", view=view, states=states, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
                   total=view_total, stats=stats, q=q, status=status, show=show, flt=flt,
                   filter_list=[f for f in filters.all_filters() if f["app"] in ("both", app_name)])
+    if request.query_params.get("view"):
+        resp.set_cookie("dubbarr_view", view, samesite="lax", max_age=365 * 86400)
+    return resp
 
 
 @app.get("/series", response_class=HTMLResponse)
@@ -313,7 +326,41 @@ def item_page(request: Request, app_name: str, item_id: int):
     for r in db.q("SELECT * FROM strips WHERE app=? AND item_id=? AND status='done' ORDER BY id", (app_name, item_id)):
         strips[r["slot_id"]] = r
     flags = filters.item_flags(item)
-    return render(request, "item.html", item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
+    preview, preview_error = [], None
+    if True:  # every file's languages, read-only from Sonarr/Radarr (also used for the summary)
+        try:
+            c = arr.client(app_name)
+            files = c.files(item_id)
+            if app_name == "sonarr":
+                eps = {}
+                for e in c.episodes(item_id):
+                    if e.get("episodeFileId"):
+                        eps.setdefault(e["episodeFileId"], []).append(e)
+            for f in files:
+                mi = f.get("mediaInfo") or {}
+                a = [languages.canonical(x) for x in lang.parse_api_languages(mi.get("audioLanguages") or "")]
+                sb = [languages.canonical(x) for x in lang.parse_api_languages(mi.get("subtitles") or "")]
+                fe = eps.get(f["id"], []) if app_name == "sonarr" else []
+                label = "Movie"
+                if fe:
+                    fe.sort(key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))
+                    label = f"S{fe[0].get('seasonNumber', 0):02d}E{fe[0].get('episodeNumber', 0):02d}" + \
+                        (f"-E{fe[-1].get('episodeNumber', 0):02d}" if len(fe) > 1 else "")
+                preview.append({"label": label, "season": fe[0].get("seasonNumber") if fe else None, "audio": a,
+                                "subs": sb, "release": f.get("sceneName") or f.get("relativePath") or "",
+                                "has_primary": flags["primary"] in a})
+            preview.sort(key=lambda r: r["label"])
+        except arr.ArrError as e:
+            preview_error = str(e)
+    audio_count, sub_count = {}, {}
+    for r in preview:
+        for code in set(r["audio"]):
+            audio_count[code] = audio_count.get(code, 0) + 1
+        for code in set(r["subs"]):
+            sub_count[code] = sub_count.get(code, 0) + 1
+    order = lambda d: sorted(d.items(), key=lambda kv: (kv[0] != flags["primary"], kv[0] not in flags["secondary"], -kv[1]))
+    summary = {"files": len(preview), "audio": order(audio_count), "subs": order(sub_count)}
+    return render(request, "item.html", preview=preview, preview_error=preview_error, summary=summary, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
                   app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
 
 
@@ -374,7 +421,7 @@ def filters_page(request: Request):
         f["match_count"] = len(hits)
         f["conds"] = db.jload(f["conditions"], []) or []
     options = {"tag": set(), "genre": set(), "quality_profile": set(), "root_folder": set(), "original_language": set(),
-               "network": set()}
+               "network": set(), "audio_language": set(), "subtitle_language": set()}
     for i in items:
         m = db.jload(i["meta"], {}) or {}
         for k in options:
@@ -669,6 +716,36 @@ async def webhook(request: Request, app_name: str):
     if event in ("Download", "Upgrade", "SeriesAdd", "MovieAdded", "Rename", "MovieFileDelete", "EpisodeFileDelete"):
         engine.enqueue("sync_item", app_name, iid)
     return {"ok": True}
+
+
+POSTER_DIR = os.path.join(db.CONFIG_DIR, "cache", "posters")
+PLACEHOLDER = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 250"><rect width="170" height="250" fill="#1a1d22"/>'
+               '<path d="M70 105h14a20 20 0 0 1 0 40H70z" fill="none" stroke="#3a414c" stroke-width="6"/></svg>')
+
+
+@app.get("/poster/{app_name}/{item_id}")
+def poster(app_name: str, item_id: int):
+    """Posters come through Dubbarr so the Sonarr/Radarr API key never reaches the browser. Cached 7 days."""
+    if app_name not in ("sonarr", "radarr"):
+        return Response(PLACEHOLDER, media_type="image/svg+xml")
+    path = os.path.join(POSTER_DIR, f"{app_name}-{item_id}.jpg")
+    if not (os.path.isfile(path) and time.time() - os.path.getmtime(path) < 7 * 86400):
+        c = arr.client(app_name)
+        try:
+            import httpx
+            r = httpx.get(f"{c.url}/api/v3/mediacover/{item_id}/poster-250.jpg", headers={"X-Api-Key": c.api_key},
+                          timeout=20)
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and len(r.content) < 5_000_000:
+                os.makedirs(POSTER_DIR, exist_ok=True)
+                with open(path + ".tmp", "wb") as fh:
+                    fh.write(r.content)
+                os.replace(path + ".tmp", path)
+        except Exception:  # noqa: BLE001 - fall back to the cached copy or a placeholder
+            pass
+    if os.path.isfile(path):
+        with open(path, "rb") as fh:
+            return Response(fh.read(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    return Response(PLACEHOLDER, media_type="image/svg+xml", headers={"Cache-Control": "private, max-age=600"})
 
 
 @app.get("/favicon.ico")

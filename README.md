@@ -97,9 +97,9 @@ If your media share writes straight to the array, every import, good or bad, is 
 
 ## Pages
 
-- **Series / Movies:** monitor toggles, status, the audio found, and bulk Monitor/Unmonitor/Scan.
+- **Series / Movies:** poster view or table. Each poster has a Sonarr-style colored corner: 🟢 every file has the primary language, 🟡 unknown (untagged audio, not checked yet), 🔴 at least one file is missing it, ⚪ no files. Audio and subtitle language badges appear for **every** show and movie, monitored or not. They're read from Sonarr/Radarr without touching your files, so you can see what you have before deciding to monitor something. Click a color to list just those items.
 - **Missing language / Waiting for dub / Replacing / Needs review:** work queues with bulk Try again, Mark OK, Stop and Reset.
-- **Item page:** every file's audio tracks, the result, the release name and per-file actions, plus that show's activity.
+- **Item page:** a summary of every audio and subtitle language across the files (e.g. *English 24/24 · Japanese 24/24 · Portuguese 3/24*), then each episode's audio and subtitle tracks, result, release name and actions. Unmonitored shows get a read-only preview.
 - **Release groups:** which groups' "Dual Audio" releases keep missing your language. Good candidates for a negative custom-format score.
 - **Filters:** Sonarr-style custom filters (tag, series type, genre, root folder, quality profile, original language, network, year, title, status) with All/Any matching.
 - **Activity:** everything Dubbarr did or would have done.

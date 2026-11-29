@@ -92,6 +92,17 @@ with TestClient(app, base_url="http://localhost") as c:
     check(slot(11)["status"] == "ok", "JPN+ENG passes")
     check(slot(12)["status"] == "missing", "JPN+POR flagged missing English")
     check(slot(13)["status"] == "review", "untagged audio goes to review, not deleted")
+    it1 = db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=1")
+    check(it1["lang_state"] == "red", f"show with a non-English episode is red ({it1['lang_state']})")
+    check("eng" in (db.jload(it1["sub_langs"], []) or []) and "por" in db.jload(it1["sub_langs"], []), "subtitle languages recorded")
+    engine.job_survey("sonarr", 2)
+    check(db.q1("SELECT lang_state FROM items WHERE item_id=2 AND app='sonarr'")["lang_state"] == "none",
+          "unmonitored show surveyed read-only (no files → grey)")
+    check(c.get("/poster/sonarr/1").headers["content-type"] == "image/jpeg", "poster proxied without exposing the API key")
+    pg = c.get("/item/sonarr/2").text
+    check("read-only preview" in pg, "unmonitored show page shows a read-only language preview")
+    pg = c.get("/series?view=posters").text
+    check('class="corner red"' in pg, "poster view shows a red corner")
 
     # ---- dry run: no changes
     mock_arr.calls.clear()

@@ -24,7 +24,7 @@ def fresh_state():
         "files": {
             101: {"id": 101, "seriesId": 1, "seasonNumber": 1, "path": "/tv/Dan Da Dan/S01E01.mkv",
                   "sceneName": "Dan.Da.Dan.S01E01.1080p.Dual.Audio-GroupA", "releaseGroup": "GroupA",
-                  "mediaInfo": {"audioLanguages": "Japanese/English"}},
+                  "mediaInfo": {"audioLanguages": "Japanese/English", "subtitles": "English/Portuguese"}},
             102: {"id": 102, "seriesId": 1, "seasonNumber": 1, "path": "/tv/Dan Da Dan/S01E02.mkv",
                   "sceneName": "Dan.Da.Dan.S01E02.1080p.Dual.Audio-GroupB", "releaseGroup": "GroupB",
                   "mediaInfo": {"audioLanguages": "jpn/por"}},
@@ -162,6 +162,15 @@ async def grab(request: Request):
 async def command(request: Request):
     rec("command", await request.json())
     return {}
+
+
+@app.get("/api/v3/mediacover/{iid}/poster-250.jpg")
+def cover(iid: int):
+    from fastapi.responses import Response
+    import base64
+    # 1x1 grey JPEG
+    jpg = base64.b64decode("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
+    return Response(jpg, media_type="image/jpeg")
 
 
 @app.get("/api/v3/movie")

@@ -1,0 +1,5 @@
+{% macro langs(codes, primary, secondary, empty='—') -%}
+{%- for c in codes -%}
+<span class="lb {{ 'lp' if c == primary else ('ls' if c in secondary else ('lu' if not c else 'lo')) }}" title="{{ c|langname if c else 'No language tag' }}">{{ (c or 'und')|upper }}</span>
+{%- else -%}<span style="color:var(--dim)">{{ empty }}</span>{%- endfor -%}
+{%- endmacro %}
