@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import langs %}
+{% from "_macros.html" import langs, langs_compact %}
 {% block title %}{{ item.title }}{% endblock %}
 {% block content %}
 <a href="/{{ 'series' if app_name == 'sonarr' else 'movies' }}" style="font-size:13px">← {{ 'Series' if app_name == 'sonarr' else 'Movies' }}</a>
@@ -33,37 +33,48 @@
 <div class="split">
   <div class="wide" style="display:flex;flex-direction:column;gap:16px">
     {% if not slots %}
-    <section class="card tablewrap" aria-label="Languages on disk">
-      <div class="bar" style="padding:16px 20px">
-        <h2>Languages on disk</h2>
-        <span style="font-size:12px;color:var(--muted)">{% if item.monitored %}A scan is on its way.{% else %}Not monitored: read-only preview. Nothing gets changed until you turn monitoring on.{% endif %}</span>
-      </div>
-      {% if preview_error %}<div class="empty">{{ preview_error }}</div>
-      {% elif preview %}
-      {% set missing = preview|rejectattr('has_primary')|list|length %}
-      <div class="sub" style="padding:0 20px 12px">{{ preview|length }} file{{ 's' if preview|length != 1 }} · {{ preview|length - missing }} with {{ flags.lang_name }} audio{% if missing %} · <span style="color:#f5b06a">{{ missing }} without</span>{% endif %}</div>
+    <div class="sub">{% if item.monitored %}A scan is on its way.{% else %}Not monitored: read-only preview. Nothing gets changed until you turn monitoring on.{% endif %}</div>
+    {% if preview_error %}<div class="card empty">{{ preview_error }}</div>
+    {% elif not preview %}<div class="card empty">No files yet.</div>{% endif %}
+    {% set pseasons = preview|groupby('season') %}
+    {% for season, rows in pseasons %}
+    {% set missing = rows|rejectattr('has_primary')|list|length %}
+    <details class="card season" {{ 'open' if missing or pseasons|length == 1 }}>
+      <summary>
+        <span class="chev" aria-hidden="true"></span>
+        <span class="cdot {{ 'red' if missing else 'green' }}"></span>
+        <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
+        <span class="sub" style="margin:0">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|length - missing }} with {{ flags.lang_name }}{% if missing %} · <span style="color:#f5b06a">{{ missing }} without</span>{% endif %}</span>
+      </summary>
+      <div class="tablewrap">
       <table>
         <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio</th><th>Subtitles</th><th>Release</th></tr></thead>
         <tbody>
-        {% for r in preview %}
+        {% for r in rows %}
           <tr>
             <td class="mono" style="color:var(--muted)">{{ r.label }}</td>
-            <td>{{ langs(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}</span>{% endif %}</td>
-            <td>{{ langs(r.subs, flags.primary, flags.secondary, 'none') }}</td>
+            <td style="white-space:nowrap">{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}</span>{% endif %}</td>
+            <td style="white-space:nowrap">{{ langs_compact(r.subs, flags.primary, flags.secondary, 'none') }}</td>
             <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{{ r.release }}</td>
           </tr>
         {% endfor %}
         </tbody>
       </table>
-      {% else %}<div class="empty">No files yet.</div>{% endif %}
-    </section>
+      </div>
+    </details>
+    {% endfor %}
     {% endif %}
     {% for season, rows in seasons.items() %}
-    <section class="card tablewrap" aria-label="Season {{ season }}">
-      <div class="bar" style="padding:16px 20px">
+    {% set bad = rows|rejectattr('status','equalto','ok')|list|length %}
+    {% set unsure = rows|selectattr('status','in',['review','unscanned'])|list|length %}
+    <details class="card season" {{ 'open' if bad or seasons|length == 1 }}>
+      <summary>
+        <span class="chev" aria-hidden="true"></span>
+        <span class="cdot {{ 'red' if bad > unsure else ('yellow' if unsure else 'green') }}"></span>
         <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
-        <span style="font-size:12px;color:var(--muted)">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|selectattr('status','equalto','ok')|list|length }} {{ flags.lang_name }} ✓</span>
-      </div>
+        <span class="sub" style="margin:0">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|length - bad }} {{ flags.lang_name }} ✓{% if bad %} · <span style="color:#f5b06a">{{ bad }} need attention</span>{% endif %}</span>
+      </summary>
+      <div class="tablewrap">
       <table>
         <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio tracks</th><th>Subtitles</th><th>Result</th><th>Release</th><th></th></tr></thead>
         <tbody>
@@ -72,7 +83,7 @@
           <tr>
             <td class="mono" style="color:var(--muted)">{{ s.label }}</td>
             <td>{% for t in s.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}{% if t.whisper %} {{ (t.whisper.conf * 100)|round|int }}%{% endif %}</span>{% else %}<span style="color:var(--dim)">—</span>{% endfor %}</td>
-            <td>{{ langs(s.subs|jload, flags.primary, flags.secondary, 'none') }}</td>
+            <td style="white-space:nowrap">{{ langs_compact(s.subs|jload, flags.primary, flags.secondary, 'none') }}</td>
             <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
               <div class="sub">{{ s.detail or '' }}</div>
               {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>
@@ -90,7 +101,8 @@
         {% endfor %}
         </tbody>
       </table>
-    </section>
+      </div>
+    </details>
     {% endfor %}
   </div>
   <section class="card pad narrow" aria-label="Activity">

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import langs %}
+{% from "_macros.html" import langs, langs_compact %}
 {% block title %}{{ page_title }}{% endblock %}
 {% block content %}
 <div class="bar">
@@ -48,7 +48,7 @@
   <a href="{{ base }}&lang=red" class="{{ 'on' if lstate == 'red' }}"><span class="cdot red"></span>Missing · {{ states.red }}</a>
   {% if lstate %}<a href="{{ base }}">Show all</a>{% endif %}
 </div>
-<div class="sub" style="margin:-6px 0 0">Languages: <span class="lb lp">Primary</span><span class="lb ls">Secondary</span><span class="lb lo">Other</span><span class="lb lu">UND</span> = no language tag. Shown for every {{ 'show' if app_name == 'sonarr' else 'movie' }}, monitored or not; read from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} without touching your files.</div>
+<div class="sub" style="margin:-6px 0 0">Languages: <span class="lb lp">ENG</span> primary · <span class="lb ls">JPN</span> secondary · <span class="lb lo">+3</span> other languages (open the show to see them all; untagged tracks count here too). Shown for every {{ 'show' if app_name == 'sonarr' else 'movie' }}, monitored or not; read from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} without touching your files.</div>
 <div class="selbar">
   <span class="selcount" style="font-weight:600;color:var(--acc-text)">0 selected</span>
   <button class="btn sm" data-bulk="monitor" data-app="{{ app_name }}">Monitor</button>
@@ -70,7 +70,7 @@
         {% if not i.monitored %}<span class="unmon">Not monitored</span>{% endif %}
       </div>
       <span class="t">{{ i.title }}</span>
-      <span>{{ langs(i.audio[:4], i.primary, i.secondary, '') }}</span>
+      <span>{{ langs_compact(i.audio, i.primary, i.secondary, '') }}</span>
     </a>
     {% endfor %}
   </div>
@@ -100,8 +100,8 @@
           <div class="sub">{{ i.year or '' }}{% if i.m.series_type %} · {{ i.m.series_type|capitalize }}{% endif %}{% if i.m.seasons %} · {{ i.m.seasons }} season{{ 's' if i.m.seasons != 1 }}{% endif %}</div></td>
         <td style="color:#b8bec6">{% if app_name == 'sonarr' %}{{ i.m.episode_files or 0 }}/{{ i.m.episodes or 0 }}{% else %}{{ 'Yes' if i.m.has_file else '—' }}{% endif %}</td>
         <td>{% if i.monitored %}<span class="badge b-{{ st[1] }}">{{ st[0].format(i.ln) }}</span>{% else %}<span class="badge b-off">Not monitored</span>{% endif %}</td>
-        <td>{{ langs(i.audio, i.primary, i.secondary, '—' if i.langs_at else 'checking…') }}</td>
-        <td>{{ langs(i.subs, i.primary, i.secondary, 'none' if i.langs_at else '') }}</td>
+        <td style="white-space:nowrap">{{ langs_compact(i.audio, i.primary, i.secondary, '—' if i.langs_at else 'checking…') }}</td>
+        <td style="white-space:nowrap">{{ langs_compact(i.subs, i.primary, i.secondary, 'none' if i.langs_at else '') }}</td>
         <td style="color:var(--muted);font-size:13px">{{ i.last_scan|ago }}</td>
         <td style="font-size:12px;color:var(--muted)">{{ i.m.tag|join(', ') }}</td>
       </tr>

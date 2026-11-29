@@ -3,3 +3,12 @@
 <span class="lb {{ 'lp' if c == primary else ('ls' if c in secondary else ('lu' if not c else 'lo')) }}" title="{{ c|langname if c else 'No language tag' }}">{{ (c or 'und')|upper }}</span>
 {%- else -%}<span style="color:var(--dim)">{{ empty }}</span>{%- endfor -%}
 {%- endmacro %}
+
+{% macro langs_compact(codes, primary, secondary, empty='—') -%}
+{%- set keep = [] -%}{%- set rest = [] -%}
+{%- for c in codes -%}{%- if c and (c == primary or c in secondary) -%}{%- set _ = keep.append(c) -%}{%- else -%}{%- set _ = rest.append(c) -%}{%- endif -%}{%- endfor -%}
+{%- if primary in keep -%}<span class="lb lp" title="{{ primary|langname }}">{{ primary|upper }}</span>{%- endif -%}
+{%- for c in keep if c != primary -%}<span class="lb ls" title="{{ c|langname }}">{{ c|upper }}</span>{%- endfor -%}
+{%- if rest -%}<span class="lb lo more" title="{% for c in rest %}{{ c|langname if c else 'Untagged' }}{{ ', ' if not loop.last }}{% endfor %}">+{{ rest|length }}</span>{%- endif -%}
+{%- if not codes -%}<span style="color:var(--dim)">{{ empty }}</span>{%- endif -%}
+{%- endmacro %}

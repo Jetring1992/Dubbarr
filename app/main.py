@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.3.1"
+__version__ = "1.3.2"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -358,7 +358,8 @@ def item_page(request: Request, app_name: str, item_id: int):
             audio_count[code] = audio_count.get(code, 0) + 1
         for code in set(r["subs"]):
             sub_count[code] = sub_count.get(code, 0) + 1
-    order = lambda d: sorted(d.items(), key=lambda kv: (kv[0] != flags["primary"], kv[0] not in flags["secondary"], -kv[1]))
+    order = lambda d: sorted(d.items(), key=lambda kv: (kv[0] != flags["primary"], kv[0] not in flags["secondary"], -kv[1],
+                                                        languages.name(kv[0]) if kv[0] else "~"))
     summary = {"files": len(preview), "audio": order(audio_count), "subs": order(sub_count)}
     return render(request, "item.html", preview=preview, preview_error=preview_error, summary=summary, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
                   app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
