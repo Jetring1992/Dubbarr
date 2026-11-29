@@ -12,6 +12,7 @@ EVENTS = {
     "dub_found": "Dub found",
     "gave_up": "Gave up",
     "review": "Needs review",
+    "stripped": "Tracks stripped",
     "digest": "Monthly digest",
 }
 

@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS local_blocklist (app TEXT, slot_id INTEGER, release T
 CREATE TABLE IF NOT EXISTS groups (
   name TEXT PRIMARY KEY, failed INTEGER DEFAULT 0, passed INTEGER DEFAULT 0,
   claimed_failed INTEGER DEFAULT 0, last_seen REAL, last_release TEXT);
+CREATE TABLE IF NOT EXISTS strips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
+  path TEXT, recycle_path TEXT, removed TEXT, saved_bytes INTEGER, status TEXT);
 CREATE TABLE IF NOT EXISTS filters (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, app TEXT, match TEXT,
   conditions TEXT, auto_monitor INTEGER, auto_replace INTEGER,
@@ -53,8 +56,14 @@ def conn():
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
         cols = {r[1] for r in _conn.execute("PRAGMA table_info(filters)")}
-        if "languages" not in cols:
-            _conn.execute("ALTER TABLE filters ADD COLUMN languages TEXT DEFAULT '[]'")
+        for col, ddl in (("languages", "TEXT DEFAULT '[]'"), ("primary_language", "TEXT DEFAULT ''"),
+                         ("secondary_languages", "TEXT"), ("strip", "INTEGER DEFAULT 0")):
+            if col not in cols:
+                _conn.execute(f"ALTER TABLE filters ADD COLUMN {col} {ddl}")
+        scols = {r[1] for r in _conn.execute("PRAGMA table_info(slots)")}
+        for col, ddl in (("strip_state", "TEXT"), ("strip_file_id", "INTEGER"), ("added_at", "REAL")):
+            if col not in scols:
+                _conn.execute(f"ALTER TABLE slots ADD COLUMN {col} {ddl}")
         _conn.commit()
     return _conn
 

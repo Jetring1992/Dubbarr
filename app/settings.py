@@ -30,7 +30,15 @@ DEFAULTS = {
     "whisper_threshold": 0.70,
     "whisper_clips": 3,
     "path_mappings": "",               # lines of  /path/in/sonarr=/path/in/dubbarr
-    "default_languages": ["eng"],       # any one of these is enough; filters can override
+    "primary_language": "eng",         # required: a file without it gets replaced
+    "secondary_languages": [],         # allowed to stay when stripping
+    # track stripping (remux, no re-encode)
+    "strip_default": False,            # for items no filter covers
+    "strip_subtitles": True,
+    "strip_auto_hours": 24,            # auto-strip files imported this recently (older: button)
+    "strip_skip_hardlinks": True,      # don't rewrite files still hardlinked to a seeding torrent
+    "set_default_track": True,         # make the primary-language audio the default track
+    "recycle_days": 7,
     "language_keywords": "",           # lines of  spa=regex  to override release-name words
     # notifications (Apprise URLs, one per line)
     "notify_urls": "",

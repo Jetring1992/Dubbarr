@@ -17,8 +17,8 @@ services:
       # - RADARR_API_KEY=xxxxxxxx
     volumes:
       - /mnt/user/appdata/dubbarr:/config
-      # Read-only media, mounted at the SAME path Sonarr/Radarr use (so no path mappings are needed).
-      # Only used by ffprobe/Whisper for untagged audio tracks.
+      # Media, mounted at the SAME path Sonarr/Radarr use (so no path mappings are needed).
+      # Read-only is enough for checking. Change :ro to :rw only if you turn on track stripping.
       - /mnt/user/Media:/media:ro
     read_only: true
     tmpfs:

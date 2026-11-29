@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -74,7 +74,8 @@ templates.env.globals["STATUS"] = STATUS
 templates.env.globals["version"] = __version__
 templates.env.globals["lang_choices"] = languages.choices
 templates.env.filters["langname"] = languages.name
-templates.env.globals["default_lang"] = lambda: languages.names(languages.default_codes())
+templates.env.globals["default_lang"] = lambda: languages.name(languages.primary())
+templates.env.globals["default_secondary"] = lambda: " + ".join(languages.name(c) for c in languages.secondaries()) or "none"
 
 
 # ------------------------------------------------------------------ middleware
@@ -308,9 +309,12 @@ def item_page(request: Request, app_name: str, item_id: int):
     for s in slots:
         seasons.setdefault(s["season"], []).append(s)
     acts = db.q("SELECT * FROM activity WHERE app=? AND item_id=? ORDER BY id DESC LIMIT 40", (app_name, item_id))
+    strips = {}
+    for r in db.q("SELECT * FROM strips WHERE app=? AND item_id=? AND status='done' ORDER BY id", (app_name, item_id)):
+        strips[r["slot_id"]] = r
     flags = filters.item_flags(item)
     return render(request, "item.html", item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
-                  app_name=app_name)
+                  app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
 
 
 QUEUE_TABS = [("missing", "Missing language"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
@@ -358,7 +362,8 @@ def filters_page(request: Request):
     current = None
     if fid == "new":
         current = {"id": None, "name": "", "app": "both", "match": "any", "conditions": "[]", "auto_monitor": 1,
-                   "auto_replace": 0, "whisper": 1, "pinned": 0, "scan_on_save": 1, "languages": "[]"}
+                   "auto_replace": 0, "whisper": 1, "pinned": 0, "scan_on_save": 1, "languages": "[]",
+                   "primary_language": "", "secondary_languages": None, "strip": 0}
     elif fid and fid.isdigit():
         current = filters.get(int(fid))
     elif flist:
@@ -445,7 +450,7 @@ async def api_sync(request: Request):
 async def api_slots(request: Request, action: str):
     data = await body(request)
     a, ids = app_of(data), ids_of(data)
-    if not a or action not in ("try", "reset", "stop", "accept"):
+    if not a or action not in ("try", "reset", "stop", "accept", "strip"):
         return JSONResponse({"error": "bad request"}, 400)
     for sid in ids:
         if action == "try":
@@ -454,9 +459,31 @@ async def api_slots(request: Request, action: str):
             engine.reset(a, sid)
         elif action == "stop":
             engine.stop_waiting(a, sid)
+        elif action == "strip":
+            engine.enqueue("strip", a, sid, True)
         else:
             engine.accept(a, sid)
     return {"ok": True, "count": len(ids)}
+
+
+@app.post("/api/items/strip")
+async def api_strip_items(request: Request):
+    data = await body(request)
+    a, ids = app_of(data), ids_of(data)
+    if not a:
+        return JSONResponse({"error": "bad app"}, 400)
+    n = 0
+    for i in ids:
+        for s in db.q("SELECT slot_id FROM slots WHERE app=? AND item_id=? AND status='ok'", (a, i)):
+            engine.enqueue("strip", a, s["slot_id"], True)
+            n += 1
+    return {"ok": True, "queued": n}
+
+
+@app.post("/api/strips/{strip_id}/restore")
+async def api_restore(strip_id: int):
+    engine.enqueue("restore", strip_id)
+    return {"ok": True}
 
 
 @app.post("/api/filters")
@@ -465,8 +492,9 @@ async def api_filter_save(request: Request):
     f = filters.clean(data)
     fid = data.get("id")
     cols = ["name", "app", "match", "conditions", "auto_monitor", "auto_replace", "whisper", "pinned", "scan_on_save",
-            "languages"]
-    vals = [json.dumps(f[c]) if c in ("conditions", "languages") else f[c] for c in cols]
+            "primary_language", "secondary_languages", "strip"]
+    vals = [json.dumps(f[c]) if c == "conditions" else
+            (None if f[c] is None else json.dumps(f[c])) if c == "secondary_languages" else f[c] for c in cols]
     if fid and str(fid).isdigit() and filters.get(int(fid)):
         db.x(f"UPDATE filters SET {','.join(c + '=?' for c in cols)} WHERE id=?", (*vals, int(fid)))
         fid = int(fid)
@@ -490,7 +518,6 @@ async def api_filter_preview(request: Request):
     data = await body(request)
     f = filters.clean(data)
     f["conditions"] = json.dumps(f["conditions"])
-    f["languages"] = json.dumps(f["languages"])
     items = db.q("SELECT * FROM items")
     hits = [i for i in items if filters.matches(i, f)]
     return {"series": sum(1 for i in hits if i["app"] == "sonarr"), "movies": sum(1 for i in hits if i["app"] == "radarr")}
@@ -507,20 +534,23 @@ SETTING_TYPES = {
     "dry_run": bool, "scan_interval_min": int, "max_actions_per_hour": int, "max_attempts": int,
     "replace_timeout_hours": int, "wait_weekly_weeks": int, "wait_cutoff_months": int,
     "whisper_enabled": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
-    "path_mappings": str, "language_keywords": str, "default_languages": list,
+    "path_mappings": str, "language_keywords": str, "primary_language": str, "secondary_languages": list,
+    "strip_default": bool, "strip_subtitles": bool, "strip_auto_hours": int, "strip_skip_hardlinks": bool,
+    "set_default_track": bool, "recycle_days": int,
     "notify_urls": str, "notify_events": list, "digest_enabled": bool,
     "plex_url": str, "plex_token": str, "plex_path_mappings": str,
     "auth_method": str, "auth_required": str,
 }
 LIMITS = {"scan_interval_min": (5, 1440), "max_actions_per_hour": (1, 100), "max_attempts": (1, 10),
           "replace_timeout_hours": (6, 336), "wait_weekly_weeks": (1, 52), "wait_cutoff_months": (0, 60),
-          "whisper_clips": (1, 6)}
+          "whisper_clips": (1, 6), "strip_auto_hours": (0, 720), "recycle_days": (1, 90)}
 
 
 @app.post("/api/settings")
 async def api_settings(request: Request):
     data = await body(request)
     errors = []
+    was_dry = settings.get("dry_run")
     for k, typ in SETTING_TYPES.items():
         if k not in data or settings.env_value(k) is not None:
             continue
@@ -536,8 +566,8 @@ async def api_settings(request: Request):
                 v = max(lo, min(hi, v))
             elif typ is float:
                 v = max(0.3, min(0.99, float(v)))
-            elif typ is list and k == "default_languages":
-                v = languages.clean_codes(v) or ["eng"]
+            elif typ is list and k == "secondary_languages":
+                v = [c for c in v if c in languages.LANGS][:10]
             elif typ is list:
                 v = [e for e in v if e in notify.EVENTS]
             else:
@@ -562,7 +592,13 @@ async def api_settings(request: Request):
             continue
         if k == "whisper_model" and v not in ("tiny", "base", "small", "medium"):
             continue
+        if k == "primary_language" and v not in languages.LANGS:
+            continue
         settings.set(k, v)
+    if was_dry and not settings.get("dry_run"):
+        # dry run just ended: carry out the strips that were only previewed
+        for r in db.q("SELECT app, slot_id FROM slots WHERE strip_state='dry_run' AND status='ok'"):
+            engine.enqueue("strip", r["app"], r["slot_id"], False)
     if errors:
         return JSONResponse({"ok": False, "errors": errors}, 400)
     return {"ok": True}

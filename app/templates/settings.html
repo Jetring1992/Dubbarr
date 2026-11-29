@@ -21,11 +21,33 @@
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
     <h2>Language</h2>
-    <p class="sub" style="margin:0">The audio language every file must have, unless a filter says otherwise. If you check more than one, any of them is enough. Default: English.</p>
+    <p class="sub" style="margin:0">Defaults for anything a filter doesn't set. The <b>primary</b> language is required: a file without primary-language audio gets replaced. <b>Secondary</b> languages are allowed to stay when tracks are stripped, but don't count toward passing.</p>
+    <div class="grid2">
+      <label class="field">Primary language (required)
+        <select class="input" name="primary_language">{% for code, lname in lang_choices() %}<option value="{{ code }}" {{ 'selected' if code == s.primary_language }}>{{ lname }}</option>{% endfor %}</select></label>
+    </div>
+    <div class="field">Secondary languages (kept, optional)</div>
     <div style="display:flex;flex-wrap:wrap;gap:8px">
       {% for code, lname in lang_choices() %}
-      <label class="btn sm" style="cursor:pointer"><input type="checkbox" name="default_languages" data-list="1" value="{{ code }}" {{ 'checked' if code in s.default_languages }}> {{ lname }}</label>
+      <label class="btn sm" style="cursor:pointer"><input type="checkbox" name="secondary_languages" data-list="1" value="{{ code }}" {{ 'checked' if code in s.secondary_languages }}> {{ lname }}</label>
       {% endfor %}
+    </div>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
+    <h2>Track cleanup</h2>
+    <p class="sub" style="margin:0">Removes audio and subtitle tracks in languages you don't keep, without re-encoding. It only runs on files that already have primary-language audio. Untagged audio is removed only when Whisper is confident it's a language you don't keep. Needs the media folder mounted <b>read/write</b>.</p>
+    <label class="row"><span class="toggle"><input type="checkbox" name="strip_default" {{ 'checked' if s.strip_default }}><span></span></span>
+      <span class="t"><span>Strip tracks for items no filter covers</span><small>Usually leave this off and turn stripping on per filter.</small></span></label>
+    <label class="row"><span class="toggle"><input type="checkbox" name="strip_subtitles" {{ 'checked' if s.strip_subtitles }}><span></span></span>
+      <span class="t"><span>Strip subtitles too</span><small>Subtitles in your primary/secondary languages and untagged subtitles are always kept.</small></span></label>
+    <label class="row"><span class="toggle"><input type="checkbox" name="set_default_track" {{ 'checked' if s.set_default_track }}><span></span></span>
+      <span class="t"><span>Make the primary-language audio the default track</span><small>So Plex starts in English instead of Japanese.</small></span></label>
+    <label class="row"><span class="toggle"><input type="checkbox" name="strip_skip_hardlinks" {{ 'checked' if s.strip_skip_hardlinks }}><span></span></span>
+      <span class="t"><span>Skip hardlinked files</span><small>A file still hardlinked to a seeding torrent would take double the space after stripping.</small></span></label>
+    <div class="grid2" style="margin-top:8px">
+      <label class="field">Strip automatically when imported within (hours). Older files: use the Strip button<input class="input" type="number" name="strip_auto_hours" value="{{ s.strip_auto_hours }}" min="0"></label>
+      <label class="field">Keep originals in .dubbarr-recycle for (days)<input class="input" type="number" name="recycle_days" value="{{ s.recycle_days }}" min="1"></label>
     </div>
   </section>
 

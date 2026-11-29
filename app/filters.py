@@ -90,18 +90,33 @@ def item_flags(item, flist=None):
     """What the matching filters say about an item: auto_replace and whisper."""
     flist = flist if flist is not None else all_filters()
     hits = [f for f in flist if matches(item, f)]
-    langs = []
-    for f in hits:
-        for c in db.jload(f.get("languages"), []) or []:
-            if c in languages.LANGS and c not in langs:
-                langs.append(c)
-    langs = langs or languages.default_codes()
+    primary, secondary = languages.primary(), None
+    for f in hits:  # first filter (by name) that sets a language wins
+        if f.get("primary_language") in languages.LANGS:
+            primary = f["primary_language"]
+            if f.get("secondary_languages") is not None:
+                secondary = db.jload(f["secondary_languages"], [])
+            break
+    if secondary is None:
+        for f in hits:
+            if f.get("secondary_languages") is not None:
+                secondary = db.jload(f["secondary_languages"], [])
+                break
+    if secondary is None:
+        secondary = languages.secondaries()
+    secondary = [c for c in secondary if c in languages.LANGS and c != primary]
+    from . import settings
     return {
         "auto_replace": any(f["auto_replace"] for f in hits),
         "whisper": (not hits) or any(f["whisper"] for f in hits),
         "filters": [f["name"] for f in hits],
-        "languages": langs,
-        "lang_name": languages.names(langs),
+        "primary": primary,
+        "secondary": secondary,
+        "keep": [primary] + secondary,
+        "languages": [primary],
+        "lang_name": languages.name(primary),
+        "keep_name": " + ".join(languages.name(c) for c in [primary] + secondary),
+        "strip": any(f.get("strip") for f in hits) if hits else bool(settings.get("strip_default")),
     }
 
 
@@ -121,5 +136,8 @@ def clean(data):
         "whisper": 1 if data.get("whisper", True) else 0,
         "pinned": 1 if data.get("pinned") else 0,
         "scan_on_save": 1 if data.get("scan_on_save") else 0,
-        "languages": languages.clean_codes(data.get("languages")),
+        "primary_language": data.get("primary_language") if data.get("primary_language") in languages.LANGS else "",
+        "secondary_languages": None if data.get("secondary_default", True) else
+        [c for c in (data.get("secondary_languages") or []) if c in languages.LANGS][:10],
+        "strip": 1 if data.get("strip") else 0,
     }

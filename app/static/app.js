@@ -64,6 +64,8 @@
     reset: ["/api/slots/reset", (a, ids) => ({ app: a, ids }), "Reset: re-checking"],
     stop: ["/api/slots/stop", (a, ids) => ({ app: a, ids }), "Stopped"],
     accept: ["/api/slots/accept", (a, ids) => ({ app: a, ids }), "Marked OK"],
+    strip: ["/api/slots/strip", (a, ids) => ({ app: a, ids }), "Stripping queued"],
+    stripitems: ["/api/items/strip", (a, ids) => ({ app: a, ids }), "Stripping queued"],
   };
 
   document.addEventListener("click", async (e) => {
@@ -133,15 +135,19 @@
     list.addEventListener("input", preview);
     list.addEventListener("click", (e) => { if (e.target.closest(".c-del")) { e.target.closest(".cond").remove(); preview(); } });
     $("#add-cond").addEventListener("click", () => addRow());
-    $$(".seg button", fe).forEach((b) => b.addEventListener("click", () => {
-      $$(".seg button", fe).forEach((x) => x.classList.toggle("on", x === b)); preview();
+    $$(".seg button[data-match]", fe).forEach((b) => b.addEventListener("click", () => {
+      $$(".seg button[data-match]", fe).forEach((x) => x.classList.toggle("on", x === b)); preview();
+    }));
+    $$("#f-sec-mode button", fe).forEach((b) => b.addEventListener("click", () => {
+      $$("#f-sec-mode button", fe).forEach((x) => x.classList.toggle("on", x === b));
+      $("#f-sec-list").style.display = b.dataset.sec === "custom" ? "flex" : "none";
     }));
     function collect() {
       return {
         id: fe.dataset.id || null,
         name: $("#f-name").value,
         app: $("#f-app").value,
-        match: ($(".seg button.on", fe) || {}).dataset.match || "any",
+        match: ($(".seg button[data-match].on", fe) || {}).dataset.match || "any",
         conditions: $$(".cond", list).map((r) => ({
           field: $(".c-field", r).value, op: $(".c-op", r).value,
           value: ($(".c-value input, .c-value select", r) || {}).value || "",
@@ -152,7 +158,10 @@
         whisper: $("#f-whisper").checked,
         pinned: $("#f-pinned").checked,
         scan_on_save: $("#f-scan").checked,
-        languages: $$(".f-lang:checked", fe).map((c) => c.value),
+        primary_language: $("#f-primary").value,
+        secondary_default: ($("#f-sec-mode button.on") || {}).dataset.sec !== "custom",
+        secondary_languages: $$(".f-sec:checked", fe).map((c) => c.value),
+        strip: $("#f-strip").checked,
       };
     }
     function preview() {

@@ -81,7 +81,7 @@ tr.sel td{background:#18221f}
 .log:first-child{border-top:0}
 .dot{flex:none;width:10px;height:10px;border-radius:99px;margin-top:5px;background:#8a929c}
 .k-ok{background:#3ec7a0}.k-missing{background:#f5b06a}.k-replacing{background:#8cc8ff}.k-waiting{background:#f2cf73}
-.k-review{background:#d4bcff}.k-gave_up{background:#b8bec6}.k-error{background:#ff7b7b}.k-dry_run{background:#f2b866}.k-dub_found{background:#7fe0c3}
+.k-review{background:#d4bcff}.k-gave_up{background:#b8bec6}.k-error{background:#ff7b7b}.k-dry_run{background:#f2b866}.k-dub_found{background:#7fe0c3}.k-stripped{background:#7fd8c0}
 .split{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .split>.wide{flex:999 1 520px;min-width:0}.split>.narrow{flex:1 1 280px;max-width:400px}
 .cond{display:grid;grid-template-columns:1.2fr 1fr 1.4fr 44px;gap:10px;align-items:center;margin-bottom:10px}

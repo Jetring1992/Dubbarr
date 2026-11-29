@@ -161,14 +161,83 @@ with TestClient(app, base_url="http://localhost") as c:
     settings.set("language_keywords", "")
     r = c.post("/api/filters", headers=h, json={"name": "Latino", "app": "sonarr", "match": "all",
                                                  "conditions": [{"field": "title", "op": "contains", "value": "some show"}],
-                                                 "languages": ["spa", "xxx"], "auto_monitor": False})
+                                                 "primary_language": "spa", "secondary_default": False,
+                                                 "secondary_languages": ["eng", "xxx"], "auto_monitor": False})
     from app import filters as F
     it = db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=2")
     fl = F.item_flags(it)
-    check(fl["languages"] == ["spa"] and fl["lang_name"] == "Spanish", "filter language overrides default (bad codes dropped)")
-    check(F.item_flags(db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=1"))["languages"] == ["eng"], "default is English")
-    r = c.post("/api/settings", headers=h, json={"default_languages": []})
-    check(settings.get("default_languages") == ["eng"], "empty default falls back to English")
+    check(fl["primary"] == "spa" and fl["keep"] == ["spa", "eng"], f"filter sets primary + secondary ({fl['keep']})")
+    f1 = F.item_flags(db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=1"))
+    check(f1["primary"] == "eng" and f1["keep"] == ["eng"], "default primary is English, no secondary")
+    c.post("/api/settings", headers=h, json={"primary_language": "zzz", "secondary_languages": ["jpn", "eng"]})
+    check(settings.get("primary_language") == "eng", "bad primary language rejected")
+    f1 = F.item_flags(db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=1"))
+    check(f1["keep"] == ["eng", "jpn"], "default secondary applies (primary not duplicated)")
+    check(lang.evaluate("jpn/por", wanted=[f1["primary"]])["status"] == "missing", "secondary alone doesn't pass")
+
+    # ---- track stripping on a real file
+    import subprocess
+    from app import strip
+    media = tempfile.mkdtemp(prefix="dubbarr-media-")
+    src = os.path.join(media, "ep.mkv")
+    srt = os.path.join(media, "s.srt")
+    open(srt, "w").write("1\n00:00:00,000 --> 00:00:02,000\nhi\n")
+    font = os.path.join(media, "f.ttf")
+    open(font, "wb").write(b"\0" * 64)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=4",
+                    "-f", "lavfi", "-i", "sine=f=300:d=4", "-f", "lavfi", "-i", "sine=f=400:d=4",
+                    "-f", "lavfi", "-i", "sine=f=500:d=4", "-f", "lavfi", "-i", "sine=f=600:d=4",
+                    "-i", srt, "-i", srt, "-i", srt,
+                    "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "4", "-map", "5", "-map", "6", "-map", "7",
+                    "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt",
+                    "-metadata:s:a:0", "language=jpn", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=por",
+                    "-disposition:a:0", "default", "-disposition:a:1", "0",
+                    "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=por",
+                    "-attach", font, "-metadata:s:t", "mimetype=application/x-truetype-font", "-y", src], check=True)
+    jp = os.path.join(media, "jp.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", src, "-map", "0:v", "-map", "0:a:0", "-map", "0:a:2", "-c", "copy", "-y", jp], check=True)
+    settings.set("whisper_enabled", True)
+    lang.whisper_available = lambda: True
+    lang.whisper_detect = lambda p, i: ("pt", 0.95, [])  # the untagged track sounds Portuguese
+    p = strip.plan(src, "eng", ["eng", "jpn"])
+    dropped = sorted(r for _, r in p["drop"])
+    check(dropped == ["Portuguese audio", "Portuguese subtitles", "untagged audio, Whisper: Portuguese 95%"],
+          f"plan drops POR audio, POR subs, untagged-Portuguese ({dropped})")
+    check(p["default_audio"] is not None, "plan makes English the default track")
+    lang.whisper_detect = lambda p, i: ("pt", 0.4, [])
+    check(len(strip.plan(src, "eng", ["eng", "jpn"])["drop"]) == 2, "unsure Whisper keeps the untagged track")
+    lang.whisper_detect = lambda p, i: ("pt", 0.95, [])
+    # run it through the engine on a slot
+    db.x("UPDATE slots SET path=?, status='ok', strip_state=NULL WHERE app='sonarr' AND slot_id=11", (src,))
+    settings.set("dry_run", True)
+    engine.job_strip("sonarr", 11, True)
+    check(slot(11)["strip_state"] == "dry_run" and len(strip.probe_all(src)[0]) == 9, "dry run doesn't touch the file")
+    settings.set("dry_run", False)
+    mock_arr.calls.clear()
+    engine.job_strip("sonarr", 11, False)
+    streams, _, _ = strip.probe_all(src)
+    kinds = [(s["type"], s["lang"]) for s in streams]
+    check(slot(11)["strip_state"] == "done", "strip finished")
+    check(kinds == [("video", ""), ("audio", "jpn"), ("audio", "eng"), ("subtitle", "eng"), ("subtitle", ""),
+                    ("attachment", "")], f"kept video, JPN+ENG audio, ENG+untagged subs, font ({kinds})")
+    check([s["default"] for s in streams if s["type"] == "audio"] == [False, True], "English is now the default audio")
+    rec = db.q1("SELECT * FROM strips WHERE slot_id=11")
+    check(rec and os.path.isfile(rec["recycle_path"]) and ".dubbarr-recycle" in rec["recycle_path"], "original kept in recycle")
+    check(any(x[0] == "command" and x[1]["name"] == "RescanSeries" for x in mock_arr.calls), "Sonarr asked to rescan")
+    engine.job_restore(rec["id"])
+    check(len(strip.probe_all(src)[0]) == 9 and slot(11)["strip_state"] == "restored", "restore puts the original back")
+    os.chmod(media, 0o555)
+    db.x("UPDATE slots SET strip_state=NULL WHERE slot_id=11")
+    engine.job_strip("sonarr", 11, True)
+    check(slot(11)["strip_state"] == "skipped" or os.geteuid() == 0, "read-only media is skipped, not forced")
+    os.chmod(media, 0o755)
+    try:
+        strip.plan(jp, "eng", ["eng", "jpn"])
+        check(False, "no-English file refuses to strip")
+    except strip.StripError:
+        check(True, "no-English file refuses to strip")
+    shutil.rmtree(media, ignore_errors=True)
+    settings.set("dry_run", True)
 
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",

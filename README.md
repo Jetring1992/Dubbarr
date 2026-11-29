@@ -4,11 +4,12 @@
 
 Dubbarr checks the files in Sonarr and Radarr for an audio track in **the language you choose: English by default**, or Spanish, French, German, Portuguese, Japanese and 25+ others. It's built for anime, where releases labeled "Dual Audio" or "Multi" sometimes turn out to be Japanese and Portuguese, or Japanese and other languages (Spanish, German, Italian, French, etc.), with no English at all. If you need Spanish instead, it catches Japanese + English releases with no Spanish the same way.
 
-- **Choose the language:** set a default in Settings (English out of the box), and override it per filter. For example, Anime requires English and a "Latino" filter requires Spanish. Check several languages and any one of them is enough.
+- **Primary + secondary languages:** the **primary** language is required (English out of the box); **secondary** languages are allowed to stay but don't count toward passing. Set defaults in Settings and override per filter. For example, Anime: primary English, secondary Japanese; a "Latino" filter: primary Spanish.
 - **Passes** any file with a track in that language, no matter how many other languages it has.
 - **Flags** files without it and notifies you. You keep the file until something better exists.
 - **Try again** (by button, or automatically per filter) checks the indexers for a release in that language first. Only if one exists does Dubbarr blocklist the bad release, delete the file, re-monitor the episode and grab the new one.
 - **Waits for dubs:** if no release in that language exists yet, the episode goes to *Waiting for dub*. Dubbarr checks weekly, then monthly, with no time limit by default, and keeps your current file in the meantime.
+- **Strips extra tracks (optional):** once a file has primary-language audio, Dubbarr can remove audio and subtitle tracks in languages you don't keep. English + Japanese stays, Portuguese/Spanish/etc. go. No re-encoding, and the original is kept for 7 days.
 - **Listens to untagged tracks:** when a track has no language tag, Whisper (running locally) listens to a few clips to decide. If it isn't sure, the file goes to *Needs review* and nothing is deleted.
 
 ## How a replacement works
@@ -21,6 +22,25 @@ Dubbarr checks the files in Sonarr and Radarr for an audio track in **the langua
    - **Found nothing:** *Waiting for dub*. Nothing is deleted.
 5. The new file gets checked on import. If it still doesn't have the language, the loop repeats, up to *Max tries* (3 by default), then it stops and tells you.
 6. **Season packs:** if several failed episodes came from the same download, they're handled together and a season pack is preferred.
+
+## Track cleanup (stripping)
+
+Turn on **Strip other audio and subtitle tracks** in a filter (or for everything in Settings → Track cleanup).
+
+| File has | With primary English + secondary Japanese |
+|---|---|
+| English + Japanese + Portuguese | Pass, strip Portuguese |
+| English + Spanish | Pass, strip Spanish |
+| Japanese + Portuguese | Missing English → replace / wait for dub. **Not stripped** |
+| English + untagged track | Pass. Whisper checks the untagged track, which is stripped only if Whisper is confident it isn't English or Japanese |
+
+- It only runs on files that already have primary-language audio, and never removes the last audio track.
+- Video, chapters and fonts/attachments are always kept. Untagged subtitles are kept, and forced subtitles in your languages are kept.
+- It remuxes with ffmpeg (no re-encode), checks the new file (same video, same length, expected tracks), then swaps it in. The original goes to a hidden `.dubbarr-recycle` folder next to the file for 7 days, with a **Restore original** button on the item page.
+- It optionally makes the primary-language audio the default track (so Plex starts in English), and writes the language tag on untagged tracks Whisper identified.
+- New imports are stripped automatically within 24 hours of import, while they're still on your SSD cache if you use one. Older files have a **Strip** button and a bulk *Strip extra tracks* action.
+- Files still hardlinked to a seeding torrent are skipped by default.
+- **Requires the media folder mounted read/write.** Leave it read-only if you don't use stripping.
 
 ## Install
 
@@ -52,7 +72,9 @@ If your media share writes straight to the array, every import, good or bad, is 
 
 | Setting | Default | What it does |
 |---|---|---|
-| Language | English | Default required audio language. Filters can require others; with several checked, any one is enough |
+| Primary language | English | Required. Filters can set their own |
+| Secondary languages | none | Kept when stripping; don't count toward passing |
+| Track cleanup | off | Per filter, or for everything. Auto-strips imports from the last 24 h; originals kept 7 days |
 | Dry run | on | Log only, change nothing |
 | Max replacements per hour | 5 | Keeps a first big scan from hammering your indexers |
 | Max tries | 3 | Replacements per episode before giving up |
@@ -69,7 +91,7 @@ If your media share writes straight to the array, every import, good or bad, is 
 - Passwords are hashed with scrypt, logins are rate-limited (5 failures in 5 minutes), sessions are signed HttpOnly cookies, and every action is CSRF-protected.
 - **API key** for webhooks and scripts (`X-Api-Key` header or `?apikey=`). A webhook only uses the series/movie ID from the payload; everything else is looked up fresh from Sonarr/Radarr.
 - Sonarr/Radarr/Plex keys are masked in the UI and never logged. They can come from env vars or Docker secrets (`SONARR_API_KEY_FILE=/run/secrets/...`).
-- The container runs as `PUID:PGID` with a read-only filesystem, media mounted read-only, and no outbound internet needed (the Whisper model is built into the image).
+- The container runs as `PUID:PGID` with a read-only filesystem, and no outbound internet needed (the Whisper model is built into the image). Media can be mounted read-only; only track stripping needs read/write, and stripping only ever remuxes files, never deletes them outright.
 - Deletes only happen through Sonarr/Radarr's API, never directly on disk.
 - Don't expose port 6363 to the internet. Behind a reverse proxy, use *Authentication required: Enabled*, because every proxied request looks local.
 

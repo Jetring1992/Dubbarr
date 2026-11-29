@@ -11,7 +11,7 @@
       {% if item.m.tag %} · Tags: {{ item.m.tag|join(', ') }}{% endif %}
       {% if flags.filters %} · Filters: {{ flags.filters|join(', ') }}{% endif %}
     </span>
-    <span style="color:var(--muted);font-size:12px">Required audio: {{ flags.lang_name }} · Auto replace: {{ 'on' if flags.auto_replace else 'off (use Try again)' }} · Whisper: {{ 'on' if flags.whisper else 'off' }}</span>
+    <span style="color:var(--muted);font-size:12px">Requires {{ flags.lang_name }} · Keeps {{ flags.keep_name }} · Strip tracks: {{ 'on' if flags.strip else 'off' }} · Auto replace: {{ 'on' if flags.auto_replace else 'off (use Try again)' }} · Whisper: {{ 'on' if flags.whisper else 'off' }}</span>
   </div>
   <div class="right">
     <label class="row" style="padding:0">Monitored <span class="toggle"><input type="checkbox" class="mon-toggle" data-app="{{ app_name }}" data-id="{{ item.item_id }}" {{ 'checked' if item.monitored }} aria-label="Monitored"><span></span></span></label>
@@ -39,11 +39,14 @@
             <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
               <div class="sub">{{ s.detail or '' }}</div>
               {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>
-            <td class="mono" style="color:var(--dim);max-width:320px;overflow-wrap:anywhere">{{ s.release or '' }}</td>
+            <td class="mono" style="color:var(--dim);max-width:320px;overflow-wrap:anywhere">{{ s.release or '' }}
+              {% if s.strip_state %}<div class="sub" style="font-family:inherit">Tracks: {{ {'done':'cleaned','dry_run':'dry run (see Activity)','skipped':'skipped (see Activity)','failed':'strip failed (see Activity)','restored':'original restored'}.get(s.strip_state, s.strip_state) }}</div>{% endif %}</td>
             <td style="white-space:nowrap">
               {% if s.status in ('missing','waiting','review') %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Try again</button>{% endif %}
               {% if s.status == 'review' %}<button class="btn sm" data-act="accept" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Mark OK</button>{% endif %}
               {% if s.status == 'waiting' %}<button class="btn sm" data-act="stop" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Stop waiting</button>{% endif %}
+              {% if s.status == 'ok' and s.strip_state != 'done' %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Strip</button>{% endif %}
+              {% if strips.get(s.slot_id) %}<button class="btn sm" data-post="/api/strips/{{ strips[s.slot_id].id }}/restore" data-confirm="Put the original file back?" data-done="Restoring original">Restore original</button>{% endif %}
               {% if s.status in ('gave_up','replacing') or s.attempts %}<button class="btn sm" data-act="reset" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Reset</button>{% endif %}
             </td>
           </tr>

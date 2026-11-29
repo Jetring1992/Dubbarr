@@ -85,9 +85,17 @@ def choices():
     return sorted(((c, v[0]) for c, v in LANGS.items()), key=lambda x: (x[0] != "eng", x[1]))
 
 
+def primary():
+    v = settings.get("primary_language") or "eng"
+    return v if v in LANGS else "eng"
+
+
+def secondaries():
+    return [c for c in (settings.get("secondary_languages") or []) if c in LANGS and c != primary()]
+
+
 def default_codes():
-    v = settings.get("default_languages") or ["eng"]
-    return [c for c in v if c in LANGS] or ["eng"]
+    return [primary()]
 
 
 def clean_codes(v):

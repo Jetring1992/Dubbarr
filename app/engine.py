@@ -6,12 +6,14 @@ hammered and actions never race each other.
 import collections
 import json
 import logging
+import os
 import queue
 import re
 import threading
 import time
+from datetime import datetime
 
-from . import arr, db, filters, lang, languages, notify, plex, settings
+from . import arr, db, filters, lang, languages, notify, plex, settings, strip
 
 log = logging.getLogger("dubbarr.engine")
 
@@ -73,6 +75,13 @@ def _ep_label(eps):
     if len(eps) > 1:
         s += f"-E{eps[-1].get('episodeNumber', 0):02d}"
     return s
+
+
+def _added_at(f):
+    try:
+        return datetime.fromisoformat(str(f.get("dateAdded")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return now()
 
 
 def item_title(app, item_id):
@@ -141,6 +150,7 @@ class Engine:
                 if now() - float(settings.get("last_backup") or 0) > DAY:
                     db.backup()
                     settings.set("last_backup", now())
+                    self.enqueue("recycle_cleanup")
             except Exception:  # noqa: BLE001
                 log.exception("scheduler tick failed")
             time.sleep(60)
@@ -284,12 +294,20 @@ class Engine:
                    langs_raw=langs, tracks=json.dumps(result["tracks"]), status=status, detail=detail,
                    attempts=attempts, waiting_since=prev["waiting_since"] if prev and status == "waiting" else None,
                    next_check=prev["next_check"] if prev and status == "waiting" else None,
-                   replacing_since=None, last_scan=now(), updated_at=now())
+                   replacing_since=None, last_scan=now(), updated_at=now(),
+                   strip_state=prev["strip_state"] if prev and not new_file else None,
+                   strip_file_id=prev["strip_file_id"] if prev and not new_file else None,
+                   added_at=_added_at(f) if new_file or not prev else prev["added_at"])
         cols = ",".join(row)
         db.x(f"INSERT OR REPLACE INTO slots ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
 
         if new_file and group:
             self._group_stat(group, release, status, flags["languages"])
+
+        if status == "ok" and flags["strip"] and not row["strip_state"]:
+            hours = float(settings.get("strip_auto_hours") or 24)
+            if now() - (row["added_at"] or now()) <= hours * 3600:
+                self.enqueue("strip", app, slot_id, False)
 
         name = f"{title} {label}".strip()
         if status == "ok" and was == "replacing":
@@ -527,6 +545,93 @@ class Engine:
             lines.append(f"Oldest wait: {int((now() - oldest) / DAY)} days.")
         lines += [f"• {r['title']} {r['label']}: {r['status']}" for r in rows[:15]]
         notify.send("digest", "Monthly summary", "\n".join(lines))
+
+    # ------------------------------------------------------------- stripping
+    def job_strip(self, app, slot_id, manual=False):
+        s = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if not s or s["status"] != "ok" or not s["path"]:
+            return
+        if not manual and s["strip_state"] and not (s["strip_state"] == "dry_run" and not settings.get("dry_run")):
+            return
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, s["item_id"])) or {"app": app}
+        flags = filters.item_flags(item)
+        name = f"{item.get('title', '')} {s['label'] if app == 'sonarr' else ''}".strip()
+        local = settings.map_path(s["path"])
+
+        def state(v, detail=None):
+            db.x("UPDATE slots SET strip_state=?, strip_file_id=? WHERE app=? AND slot_id=?", (v, s["file_id"], app, slot_id))
+            if detail:
+                db.log("stripped" if v == "done" else "info", detail[0], detail[1], app, s["item_id"], slot_id)
+
+        try:
+            strip.check_writable(local)
+            p = strip.plan(local, flags["primary"], flags["keep"], flags["whisper"])
+        except (strip.StripError, OSError) as e:
+            state("skipped", (f"{name}: didn't strip tracks", str(e)) if manual or s["strip_state"] != "skipped" else None)
+            return
+        if not p["changes"]:
+            state("done", (f"{name}: tracks already clean", f"Only {flags['keep_name']} found.") if manual else None)
+            return
+        what = strip.describe(p)
+        if settings.get("dry_run"):
+            state("dry_run", (f"Dry run: would strip {name}", what + (". " + "; ".join(p["notes"]) if p["notes"] else "")))
+            return
+        tmp = None
+        try:
+            tmp = strip.remux(local, p)
+            new_size = strip.verify(tmp, p)
+            dest = strip.swap(local, tmp)
+        except (strip.StripError, OSError) as e:
+            if tmp:
+                strip._rm(tmp)
+            state("failed", (f"{name}: strip failed, original untouched", str(e)))
+            return
+        saved = max(0, p["size"] - new_size)
+        db.x("INSERT INTO strips (ts, app, item_id, slot_id, path, recycle_path, removed, saved_bytes, status) "
+             "VALUES (?,?,?,?,?,?,?,?, 'done')",
+             (now(), app, s["item_id"], slot_id, local, dest, json.dumps([r for _, r in p["drop"]]), saved))
+        tracks = []
+        for st in p["keep"]:
+            if st["type"] == "audio":
+                code = p["tags"].get(st["index"]) or st["lang"]
+                tracks.append({"label": languages.short(code), "kind": "want" if code == flags["primary"] else
+                               ("unknown" if not code else "other")})
+        db.x("UPDATE slots SET tracks=? WHERE app=? AND slot_id=?", (json.dumps(tracks), app, slot_id))
+        state("done", (f"Stripped {name}", f"{what[0].upper() + what[1:]}. Saved {saved / 1e9:.2f} GB. "
+                                           f"Original kept {int(settings.get('recycle_days') or 7)} days."))
+        notify.send("stripped", f"Stripped {name}", what)
+        try:
+            arr.client(app).rescan(s["item_id"])
+        except arr.ArrError as e:
+            log.warning("rescan failed: %s", e)
+        plex.refresh(s["path"])
+        self._refresh_item(app, s["item_id"])
+
+    def job_restore(self, strip_id):
+        r = db.q1("SELECT * FROM strips WHERE id=?", (strip_id,))
+        if not r or r["status"] != "done":
+            return
+        try:
+            strip.restore(r["path"], r["recycle_path"])
+        except (strip.StripError, OSError) as e:
+            db.log("error", "Restore failed", str(e), r["app"], r["item_id"], r["slot_id"])
+            return
+        db.x("UPDATE strips SET status='restored' WHERE id=?", (strip_id,))
+        db.x("UPDATE slots SET strip_state='restored' WHERE app=? AND slot_id=?", (r["app"], r["slot_id"]))
+        db.log("info", "Original restored", os.path.basename(r["path"]), r["app"], r["item_id"], r["slot_id"])
+        try:
+            arr.client(r["app"]).rescan(r["item_id"])
+        except arr.ArrError:
+            pass
+        self.enqueue("scan_item", r["app"], r["item_id"], True)
+
+    def job_recycle_cleanup(self):
+        days = int(settings.get("recycle_days") or 7)
+        rows = db.q("SELECT * FROM strips WHERE status='done' AND ts<?", (now() - days * DAY,))
+        strip.cleanup_recycle([r["recycle_path"] for r in rows], days)
+        for r in rows:
+            if not os.path.exists(r["recycle_path"]):
+                db.x("UPDATE strips SET status='expired' WHERE id=?", (r["id"],))
 
     # ------------------------------------------------------------- user actions
     def reset(self, app, slot_id):
