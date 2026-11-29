@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.3.2"
+__version__ = "1.4.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -319,8 +319,10 @@ def item_page(request: Request, app_name: str, item_id: int):
     item["m"] = db.jload(item["meta"], {}) or {}
     slots = db.q("SELECT * FROM slots WHERE app=? AND item_id=? ORDER BY season, label", (app_name, item_id))
     seasons = {}
-    for s in slots:
+    for s in sorted(slots, key=lambda x: (-(x["season"] or 0), x["label"])):
         seasons.setdefault(s["season"], []).append(s)
+    for rows in seasons.values():
+        rows.sort(key=lambda x: x["label"])
     acts = db.q("SELECT * FROM activity WHERE app=? AND item_id=? ORDER BY id DESC LIMIT 40", (app_name, item_id))
     strips = {}
     for r in db.q("SELECT * FROM strips WHERE app=? AND item_id=? AND status='done' ORDER BY id", (app_name, item_id)):
@@ -349,7 +351,7 @@ def item_page(request: Request, app_name: str, item_id: int):
                 preview.append({"label": label, "season": fe[0].get("seasonNumber") if fe else None, "audio": a,
                                 "subs": sb, "release": f.get("sceneName") or f.get("relativePath") or "",
                                 "has_primary": flags["primary"] in a})
-            preview.sort(key=lambda r: r["label"])
+            preview.sort(key=lambda r: (-(r["season"] or 0), r["label"]))
         except arr.ArrError as e:
             preview_error = str(e)
     audio_count, sub_count = {}, {}
@@ -731,16 +733,25 @@ PLACEHOLDER = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 250"><r
 @app.get("/poster/{app_name}/{item_id}")
 def poster(app_name: str, item_id: int):
     """Posters come through Dubbarr so the Sonarr/Radarr API key never reaches the browser. Cached 7 days."""
+    return _cover(app_name, item_id, "poster-500.jpg", "poster")
+
+
+@app.get("/fanart/{app_name}/{item_id}")
+def fanart(app_name: str, item_id: int):
+    return _cover(app_name, item_id, "fanart.jpg", "fanart")
+
+
+def _cover(app_name, item_id, remote, kind):
     if app_name not in ("sonarr", "radarr"):
         return Response(PLACEHOLDER, media_type="image/svg+xml")
-    path = os.path.join(POSTER_DIR, f"{app_name}-{item_id}.jpg")
+    path = os.path.join(POSTER_DIR, f"{app_name}-{item_id}-{kind}.jpg")
     if not (os.path.isfile(path) and time.time() - os.path.getmtime(path) < 7 * 86400):
         c = arr.client(app_name)
         try:
             import httpx
-            r = httpx.get(f"{c.url}/api/v3/mediacover/{item_id}/poster-250.jpg", headers={"X-Api-Key": c.api_key},
-                          timeout=20)
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and len(r.content) < 5_000_000:
+            r = httpx.get(f"{c.url}/api/v3/mediacover/{item_id}/{remote}", headers={"X-Api-Key": c.api_key},
+                          timeout=30)
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/") and len(r.content) < 15_000_000:
                 os.makedirs(POSTER_DIR, exist_ok=True)
                 with open(path + ".tmp", "wb") as fh:
                     fh.write(r.content)
@@ -750,6 +761,8 @@ def poster(app_name: str, item_id: int):
     if os.path.isfile(path):
         with open(path, "rb") as fh:
             return Response(fh.read(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    if kind == "fanart":
+        return Response(status_code=404)
     return Response(PLACEHOLDER, media_type="image/svg+xml", headers={"Cache-Control": "private, max-age=600"})
 
 

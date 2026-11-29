@@ -95,6 +95,16 @@
   };
 
   document.addEventListener("click", async (e) => {
+    const mb = e.target.closest("[data-monitor]");
+    if (mb) {
+      e.preventDefault();
+      try {
+        await api("/api/items/monitor", { app: mb.dataset.app, ids: [mb.dataset.id], monitored: mb.dataset.monitor === "1" });
+        toast(mb.dataset.monitor === "1" ? "Monitoring: a scan is queued" : "Unmonitored");
+        setTimeout(() => location.reload(), 900);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
     const b = e.target.closest("[data-bulk],[data-act],[data-post]");
     if (!b) return;
     e.preventDefault();
@@ -105,7 +115,7 @@
         toast(b.dataset.done || "Done");
       } else {
         const kind = b.dataset.bulk || b.dataset.act;
-        const ids = b.dataset.bulk ? selected() : [b.dataset.id];
+        const ids = b.dataset.bulk ? selected() : (b.dataset.ids ? b.dataset.ids.split(",") : [b.dataset.id]);
         if (!ids.length) return;
         const [path, mk, msg] = BULK[kind];
         let groups = {};

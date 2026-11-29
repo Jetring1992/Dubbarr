@@ -40,6 +40,10 @@ def _meta(app, raw, tags, profiles):
         "path": raw.get("path", ""),
         "arr_monitored": raw.get("monitored", False),
         "slug": raw.get("titleSlug", ""),
+        "overview": (raw.get("overview") or "")[:1200],
+        "runtime": raw.get("runtime") or 0,
+        "arr_status": raw.get("status", ""),
+        "size": (raw.get("statistics") or {}).get("sizeOnDisk") or raw.get("sizeOnDisk") or 0,
     }
     if app == "sonarr":
         m["series_type"] = raw.get("seriesType", "")
@@ -48,6 +52,9 @@ def _meta(app, raw, tags, profiles):
         m["seasons"] = len([s for s in raw.get("seasons", []) if s.get("seasonNumber", 0) > 0])
         m["episode_files"] = st.get("episodeFileCount", 0)
         m["episodes"] = st.get("episodeCount", 0)
+        m["ended"] = bool(raw.get("ended")) or raw.get("status") == "ended"
+        last = str(raw.get("lastAired") or "")[:4]
+        m["years"] = f"{raw.get('year')}-{last}" if m["ended"] and last and str(raw.get("year")) != last else str(raw.get("year") or "")
     else:
         m["network"] = raw.get("studio", "")
         m["has_file"] = raw.get("hasFile", False)

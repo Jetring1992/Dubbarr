@@ -164,8 +164,8 @@ async def command(request: Request):
     return {}
 
 
-@app.get("/api/v3/mediacover/{iid}/poster-250.jpg")
-def cover(iid: int):
+@app.get("/api/v3/mediacover/{iid}/{name}")
+def cover(iid: int, name: str):
     from fastapi.responses import Response
     import base64
     # 1x1 grey JPEG

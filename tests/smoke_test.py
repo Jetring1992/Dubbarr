@@ -100,7 +100,7 @@ with TestClient(app, base_url="http://localhost") as c:
           "unmonitored show surveyed read-only (no files → grey)")
     check(c.get("/poster/sonarr/1").headers["content-type"] == "image/jpeg", "poster proxied without exposing the API key")
     pg = c.get("/item/sonarr/2").text
-    check("read-only preview" in pg, "unmonitored show page shows a read-only language preview")
+    check("read-only view" in pg, "unmonitored show page shows a read-only language preview")
     pg = c.get("/series?view=posters").text
     check('class="corner red"' in pg, "poster view shows a red corner")
 
