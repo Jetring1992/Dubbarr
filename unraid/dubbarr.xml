@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>dubbarr</Name>
+  <Name>Dubbarr</Name>
   <Repository>ghcr.io/jetring1992/dubbarr:latest</Repository>
   <Registry>https://github.com/Jetring1992/dubbarr/pkgs/container/dubbarr</Registry>
   <Network>bridge</Network>

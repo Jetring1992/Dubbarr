@@ -2,7 +2,7 @@ services:
   dubbarr:
     image: ghcr.io/jetring1992/dubbarr:latest
     # build: .            # or build it yourself from this repo
-    container_name: dubbarr
+    container_name: Dubbarr
     restart: unless-stopped
     ports:
       - "6363:6363"       # keep this on your LAN / VPN only
