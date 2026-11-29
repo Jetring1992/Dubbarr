@@ -186,12 +186,32 @@ class Engine:
         self.last_full_scan = now()
         for app in arr.configured_apps():
             self.job_sync(app)
+            failed = 0
             for it in db.q("SELECT item_id FROM items WHERE app=? AND monitored=1", (app,)):
-                self.job_scan_item(app, it["item_id"])
-            if app == "sonarr":  # languages for shows Dubbarr isn't monitoring (read-only, every 6 h)
-                for it in db.q("SELECT item_id FROM items WHERE app='sonarr' AND monitored=0 "
-                               "AND (langs_at IS NULL OR langs_at<?)", (now() - 6 * 3600,)):
-                    self.job_survey("sonarr", it["item_id"])
+                try:  # one broken show must not stop the rest
+                    self.job_scan_item(app, it["item_id"])
+                except arr.ArrError as e:
+                    failed += 1
+                    log.warning("scan of %s %s failed: %s", app, it["item_id"], e)
+            if failed:
+                db.log("error", f"{failed} {app.title()} item(s) couldn't be checked", "They'll be retried on the next scan.")
+            self.job_survey_all(app)
+
+    def job_survey_all(self, app):
+        """Languages for shows Dubbarr isn't monitoring (read-only, refreshed every 6 h)."""
+        if app != "sonarr":
+            return  # Radarr's movie list already carries the languages
+        rows = db.q("SELECT item_id FROM items WHERE app='sonarr' AND monitored=0 "
+                    "AND (langs_at IS NULL OR langs_at<?)", (now() - 6 * 3600,))
+        failed = 0
+        for it in rows:
+            try:
+                self.job_survey("sonarr", it["item_id"])
+            except arr.ArrError as e:
+                failed += 1
+                log.warning("language survey of series %s failed: %s", it["item_id"], e)
+        if failed:
+            db.log("error", f"Couldn't read languages for {failed} show(s)", "Sonarr didn't answer for them; retrying next scan.")
 
     def job_survey(self, app, item_id):
         """Record which audio/subtitle languages an item's files have. Reads Sonarr/Radarr only."""
@@ -260,6 +280,8 @@ class Engine:
             for iid in gone:
                 db.x("DELETE FROM items WHERE app=? AND item_id=?", (app, iid))
                 db.x("DELETE FROM slots WHERE app=? AND item_id=?", (app, iid))
+        if app == "sonarr":  # fill in languages right after a sync, not just on the hourly scan
+            self.enqueue("survey_all", app)
 
     def job_sync_item(self, app, item_id):
         """Webhook path: refresh one item, then scan it if monitored."""
