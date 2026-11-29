@@ -11,7 +11,7 @@
       {% if item.m.tag %} · Tags: {{ item.m.tag|join(', ') }}{% endif %}
       {% if flags.filters %} · Filters: {{ flags.filters|join(', ') }}{% endif %}
     </span>
-    <span style="color:var(--muted);font-size:12px">Auto replace: {{ 'on' if flags.auto_replace else 'off (use Try again)' }} · Whisper: {{ 'on' if flags.whisper else 'off' }}</span>
+    <span style="color:var(--muted);font-size:12px">Required audio: {{ flags.lang_name }} · Auto replace: {{ 'on' if flags.auto_replace else 'off (use Try again)' }} · Whisper: {{ 'on' if flags.whisper else 'off' }}</span>
   </div>
   <div class="right">
     <label class="row" style="padding:0">Monitored <span class="toggle"><input type="checkbox" class="mon-toggle" data-app="{{ app_name }}" data-id="{{ item.item_id }}" {{ 'checked' if item.monitored }} aria-label="Monitored"><span></span></span></label>
@@ -26,7 +26,7 @@
     <section class="card tablewrap" aria-label="Season {{ season }}">
       <div class="bar" style="padding:16px 20px">
         <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
-        <span style="font-size:12px;color:var(--muted)">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|selectattr('status','equalto','ok')|list|length }} English ✓</span>
+        <span style="font-size:12px;color:var(--muted)">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|selectattr('status','equalto','ok')|list|length }} {{ flags.lang_name }} ✓</span>
       </div>
       <table>
         <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio tracks</th><th>Result</th><th>Release</th><th></th></tr></thead>
@@ -36,7 +36,7 @@
           <tr>
             <td class="mono" style="color:var(--muted)">{{ s.label }}</td>
             <td>{% for t in s.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}{% if t.whisper %} {{ (t.whisper.conf * 100)|round|int }}%{% endif %}</span>{% else %}<span style="color:var(--dim)">—</span>{% endfor %}</td>
-            <td><span class="badge b-{{ st[1] }}">{{ st[0] }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
+            <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
               <div class="sub">{{ s.detail or '' }}</div>
               {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>
             <td class="mono" style="color:var(--dim);max-width:320px;overflow-wrap:anywhere">{{ s.release or '' }}</td>

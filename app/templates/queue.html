@@ -6,9 +6,9 @@
   {% for k, label in tabs %}<a href="/queue?tab={{ k }}" class="{{ 'on' if k == tab }}" role="tab" aria-selected="{{ 'true' if k == tab else 'false' }}">{{ label }}{% if counts.get(k) %} ({{ counts.get(k) }}){% endif %}</a>{% endfor %}
 </div>
 <p style="margin:0;color:var(--muted);font-size:13px">
-{% if tab == 'missing' %}Files with no English audio. You still have the file. Try again searches for an English release and only replaces the file if one exists.
-{% elif tab == 'waiting' %}No English release exists yet. Dubbarr checks weekly at first, then monthly, and keeps the current file until a dub shows up.
-{% elif tab == 'replacing' %}The old release was blocklisted and an English candidate was grabbed. The new file gets checked as soon as it imports.
+{% if tab == 'missing' %}Files without audio in the language you require. You still have the file. Try again searches for a release in that language and only replaces the file if one exists.
+{% elif tab == 'waiting' %}No release in the required language exists yet. Dubbarr checks weekly at first, then monthly, and keeps the current file until a dub shows up.
+{% elif tab == 'replacing' %}The old release was blocklisted and a candidate in the required language was grabbed. The new file gets checked as soon as it imports.
 {% elif tab == 'review' %}Dubbarr couldn't tell (untagged audio, or Whisper wasn't sure). Nothing was deleted. Check it yourself, then mark it OK or try again.
 {% else %}Stopped after the max number of tries, or stopped by you. Reset to start over.{% endif %}
 </p>
@@ -30,7 +30,7 @@
         <td><a href="/item/{{ r.app }}/{{ r.item_id }}" style="color:var(--text);font-weight:600">{{ r.title }}</a> <span class="mono" style="color:var(--muted)">{{ r.label if r.app == 'sonarr' }}</span>
           <div class="sub mono" style="overflow-wrap:anywhere">{{ r.release or '' }}</div></td>
         <td>{% for t in r.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}</span>{% endfor %}</td>
-        <td style="color:var(--muted);font-size:13px">{{ r.detail or '' }}{% if tab == 'waiting' and r.next_check %}<div class="sub">Next check {{ r.next_check|ago }}</div>{% endif %}</td>
+        <td style="color:var(--muted);font-size:13px"><div class="sub" style="color:#9fb3ad">Needs {{ r.ln }}</div>{{ r.detail or '' }}{% if tab == 'waiting' and r.next_check %}<div class="sub">Next check {{ r.next_check|ago }}</div>{% endif %}</td>
         <td style="color:var(--muted);font-size:13px;white-space:nowrap">{% if tab == 'waiting' %}{{ r.waiting_since|ago|replace(' ago','') }}{% else %}{{ r.updated_at|ago }}{% endif %}</td>
         <td style="color:var(--muted)">{{ r.attempts }}</td>
       </tr>

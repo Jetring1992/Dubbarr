@@ -8,6 +8,7 @@
     <a href="/filters?id={{ f.id }}" class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:6px;color:var(--text);{% if current and current.id == f.id %}background:var(--acc-bg);border-color:var(--acc-line){% endif %}">
       <div style="display:flex;gap:8px"><b>{{ f.name }}</b><span style="margin-left:auto;font-size:12px;color:var(--muted)">{{ {'both':'Sonarr + Radarr','sonarr':'Sonarr','radarr':'Radarr'}[f.app] }}</span></div>
       <span style="font-size:12px;color:var(--muted)">{% for c in f.conds %}{{ fields[c.field].label }} {{ ops[c.op] }} {{ c.value }}{% if not loop.last %} {{ 'AND' if f.match == 'all' else 'OR' }} {% endif %}{% else %}Everything{% endfor %}</span>
+      <span style="font-size:12px;color:var(--muted)">Requires {{ ((f.languages|jload)|map('langname')|join(' or ')) or (default_lang() ~ ' (default)') }}</span>
       <span style="font-size:12px;color:#7fe0c3">{{ f.match_count }} items{% if f.auto_monitor %} · auto-monitor{% endif %}{% if f.auto_replace %} · auto-replace{% endif %}</span>
     </a>
     {% else %}
@@ -34,12 +35,21 @@
       <div id="conds"></div>
       <button type="button" class="btn sm" id="add-cond" style="border-style:dashed">+ Add condition</button>
     </div>
+    {% set fl = current.languages|jload %}
+    <div style="border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:10px">
+      <div><b>Required audio language</b> <span class="sub" style="display:inline">Any one of the checked languages is enough. Leave all unchecked to use the default ({{ default_lang() }}).</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        {% for code, lname in lang_choices() %}
+        <label class="btn sm" style="cursor:pointer"><input type="checkbox" class="f-lang" value="{{ code }}" {{ 'checked' if code in fl }}> {{ lname }}</label>
+        {% endfor %}
+      </div>
+    </div>
     <div style="border-top:1px solid var(--line);padding-top:12px">
       <b>When something matches</b>
       {% for id, title, desc, on in [
         ('f-monitor-now','Monitor everything that matches now','Turns the language check on for current matches when you save.', not current.id),
         ('f-auto-monitor','Auto-monitor new matches','Shows or movies added to Sonarr/Radarr later are picked up automatically.', current.auto_monitor),
-        ('f-auto-replace','Replace automatically','When English is missing, search and replace without waiting for you to click Try again. Also grabs dubs as soon as they show up.', current.auto_replace),
+        ('f-auto-replace','Replace automatically','When the language is missing, search and replace without waiting for you to click Try again. Also grabs dubs as soon as they show up.', current.auto_replace),
         ('f-scan','Scan right after saving','Checks the matches now instead of waiting for the schedule.', current.scan_on_save),
         ('f-whisper','Use Whisper on untagged tracks','Listens to clips when an audio track has no language tag.', current.whisper),
         ('f-pinned','Show as a sidebar shortcut','Pins this filter under Series and Movies.', current.pinned)] %}

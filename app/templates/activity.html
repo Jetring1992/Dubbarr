@@ -5,7 +5,7 @@
   <div class="right">
     <select class="input btn" name="kind" data-nav-select aria-label="Show" style="width:auto">
       <option value="">Everything</option>
-      {% for k, l in [('replacing','Replacements'),('missing','Missing English'),('waiting','Waiting for dub'),('dub_found','Dubs found'),('ok','Passed'),('review','Needs review'),('gave_up','Gave up'),('dry_run','Dry run'),('error','Errors')] %}
+      {% for k, l in [('replacing','Replacements'),('missing','Missing language'),('waiting','Waiting for dub'),('dub_found','Dubs found'),('ok','Passed'),('review','Needs review'),('gave_up','Gave up'),('dry_run','Dry run'),('error','Errors')] %}
       <option value="{{ k }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}
     </select>
   </div>

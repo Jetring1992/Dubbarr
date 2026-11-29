@@ -6,10 +6,10 @@ from . import settings
 log = logging.getLogger("dubbarr.notify")
 
 EVENTS = {
-    "missing": "Missing English",
-    "replaced": "Replaced with English",
+    "missing": "Missing your language",
+    "replaced": "Replaced successfully",
     "waiting": "Waiting for dub",
-    "dub_found": "English dub found",
+    "dub_found": "Dub found",
     "gave_up": "Gave up",
     "review": "Needs review",
     "digest": "Monthly digest",

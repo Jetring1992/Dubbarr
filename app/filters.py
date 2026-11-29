@@ -1,5 +1,5 @@
 """Sonarr-style custom filters. Conditions only use preset fields and operators; nothing is eval'd."""
-from . import db
+from . import db, languages
 
 FIELDS = {
     "tag": {"label": "Tag", "apps": ["sonarr", "radarr"], "list": True},
@@ -90,10 +90,18 @@ def item_flags(item, flist=None):
     """What the matching filters say about an item: auto_replace and whisper."""
     flist = flist if flist is not None else all_filters()
     hits = [f for f in flist if matches(item, f)]
+    langs = []
+    for f in hits:
+        for c in db.jload(f.get("languages"), []) or []:
+            if c in languages.LANGS and c not in langs:
+                langs.append(c)
+    langs = langs or languages.default_codes()
     return {
         "auto_replace": any(f["auto_replace"] for f in hits),
         "whisper": (not hits) or any(f["whisper"] for f in hits),
         "filters": [f["name"] for f in hits],
+        "languages": langs,
+        "lang_name": languages.names(langs),
     }
 
 
@@ -113,4 +121,5 @@ def clean(data):
         "whisper": 1 if data.get("whisper", True) else 0,
         "pinned": 1 if data.get("pinned") else 0,
         "scan_on_save": 1 if data.get("scan_on_save") else 0,
+        "languages": languages.clean_codes(data.get("languages")),
     }

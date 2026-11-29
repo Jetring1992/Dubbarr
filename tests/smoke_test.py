@@ -145,6 +145,31 @@ with TestClient(app, base_url="http://localhost") as c:
     engine.job_try("radarr", 7, True, True)
     check(slot(7, "radarr")["status"] == "gave_up", "stops after max attempts")
 
+    # ---- language selection
+    from app import lang, languages
+    check(lang.evaluate("jpn/spa", wanted=["spa"])["status"] == "ok", "Spanish required: JPN+SPA passes")
+    check(lang.evaluate("Japanese/English", wanted=["spa"])["status"] == "missing", "Spanish required: JPN+ENG fails")
+    check(lang.evaluate("jpn/por", wanted=["spa", "por"])["status"] == "ok", "any of several languages is enough")
+    check(lang.evaluate("Spanish (Latino)/Japanese", wanted=["spa"])["status"] == "ok", "Sonarr-style language names map")
+    rx = languages.release_rx(["ger"])
+    check(not languages.release_rx(["ger"], include_multi=False).search("Show.S01E01.1080p.WEB-DL-GRP"), "WEB-DL isn't read as German")
+    check(bool(rx.search("Show.S01E01.German.DL.1080p")) and bool(rx.search("Show.Dual.Audio")), "German + Dual Audio match")
+    check(bool(languages.release_rx(["spa"], False).search("Show.S01.LATINO.1080p")), "LATINO matches Spanish")
+    settings.set("language_keywords", "spa=castellano")
+    check(not languages.release_rx(["spa"], False).search("Show.LATINO") and languages.release_rx(["spa"], False).search("Show.Castellano"),
+          "per-language word override works")
+    settings.set("language_keywords", "")
+    r = c.post("/api/filters", headers=h, json={"name": "Latino", "app": "sonarr", "match": "all",
+                                                 "conditions": [{"field": "title", "op": "contains", "value": "some show"}],
+                                                 "languages": ["spa", "xxx"], "auto_monitor": False})
+    from app import filters as F
+    it = db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=2")
+    fl = F.item_flags(it)
+    check(fl["languages"] == ["spa"] and fl["lang_name"] == "Spanish", "filter language overrides default (bad codes dropped)")
+    check(F.item_flags(db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=1"))["languages"] == ["eng"], "default is English")
+    r = c.post("/api/settings", headers=h, json={"default_languages": []})
+    check(settings.get("default_languages") == ["eng"], "empty default falls back to English")
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
               "/groups", "/filters", "/filters?id=new", "/settings"]:

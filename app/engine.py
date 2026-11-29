@@ -1,4 +1,4 @@
-"""The work: sync libraries, check files, replace releases without English, wait for dubs.
+"""The work: sync libraries, check files, replace releases missing the wanted language, wait for dubs.
 
 Everything runs on one background worker thread so Sonarr/Radarr never get
 hammered and actions never race each other.
@@ -11,7 +11,7 @@ import re
 import threading
 import time
 
-from . import arr, db, filters, lang, notify, plex, settings
+from . import arr, db, filters, lang, languages, notify, plex, settings
 
 log = logging.getLogger("dubbarr.engine")
 
@@ -259,7 +259,8 @@ class Engine:
         if prev and not new_file and not force and prev["status"] != "unscanned":
             db.x("UPDATE slots SET last_scan=? WHERE app=? AND slot_id=?", (now(), app, slot_id))
             return
-        result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"])
+        result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"], wanted=flags["languages"])
+        ln = flags["lang_name"]
         status, detail = result["status"], result["detail"]
         label = _ep_label(feps) if app == "sonarr" else "Movie"
         release = f.get("sceneName") or f.get("relativePath") or ""
@@ -272,7 +273,7 @@ class Engine:
         if prev and not new_file and prev["status"] == "ok" and (prev["detail"] or "").startswith("Marked OK"):
             status, detail = "ok", prev["detail"]
 
-        # keep waiting/gave-up state when the same file is re-checked and still lacks English
+        # keep waiting/gave-up state when the same file is re-checked and still lacks the language
         if prev and not new_file and was in ("waiting", "gave_up") and status == "missing":
             status, detail = was, prev["detail"]
 
@@ -288,25 +289,25 @@ class Engine:
         db.x(f"INSERT OR REPLACE INTO slots ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
 
         if new_file and group:
-            self._group_stat(group, release, status)
+            self._group_stat(group, release, status, flags["languages"])
 
         name = f"{title} {label}".strip()
         if status == "ok" and was == "replacing":
-            db.log("ok", f"{name}: English found", detail, app, item["item_id"], slot_id)
-            notify.send("replaced", f"{name} replaced", f"New release has English audio. {detail}.")
+            db.log("ok", f"{name}: {ln} found", detail, app, item["item_id"], slot_id)
+            notify.send("replaced", f"{name} replaced", f"New release has {ln} audio. {detail}.")
         elif status == "ok" and new_file:
             db.log("ok", f"{name} passed", detail, app, item["item_id"], slot_id)
         elif status == "missing" and was != "missing":
-            db.log("missing", f"{name}: no English audio", f"{detail}. Release: {release}", app, item["item_id"], slot_id)
-            notify.send("missing", f"No English in {name}", f"{detail}\nRelease: {release}")
+            db.log("missing", f"{name}: no {ln} audio", f"{detail}. Release: {release}", app, item["item_id"], slot_id)
+            notify.send("missing", f"No {ln} in {name}", f"{detail}\nRelease: {release}")
         elif status == "review" and was != "review":
             db.log("review", f"{name} needs review", detail, app, item["item_id"], slot_id)
             notify.send("review", f"{name} needs a look", detail)
 
-    def _group_stat(self, group, release, status):
+    def _group_stat(self, group, release, status, wanted):
         if status not in ("ok", "missing"):
             return
-        claimed = bool(re.search(settings.get("english_regex"), release or ""))
+        claimed = bool(languages.release_rx(wanted).search(release or ""))
         db.x("INSERT INTO groups (name, last_seen, last_release) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET "
              "last_seen=excluded.last_seen, last_release=excluded.last_release", (group, now(), release))
         if status == "ok":
@@ -357,9 +358,9 @@ class Engine:
                 return h
         return None
 
-    def _candidates(self, app, c, slot, group_slots):
-        rx = re.compile(settings.get("english_regex"))
-        explicit = re.compile(settings.get("explicit_english_regex"))
+    def _candidates(self, app, c, slot, group_slots, wanted):
+        rx = languages.release_rx(wanted)
+        explicit = languages.release_rx(wanted, include_multi=False)
         blocked = {r["release"] for r in db.q("SELECT release FROM local_blocklist WHERE app=?", (app,))}
         blocked |= {s["release"] for s in group_slots if s["release"]}
         if app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
@@ -393,7 +394,7 @@ class Engine:
         return since, now() + step
 
     def job_try(self, app, slot_id, act=True, manual=True):
-        """Look for an English release; replace the file if one exists, otherwise wait for the dub."""
+        """Look for a release in the wanted language; replace the file if one exists, otherwise wait for the dub."""
         slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
         if not slot:
             return
@@ -405,12 +406,15 @@ class Engine:
             return
         title = item_title(app, slot["item_id"])
         name = f"{title} {slot['label'] if app == 'sonarr' else ''}".strip()
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, slot["item_id"])) or {"app": app}
+        flags = filters.item_flags(item)
+        ln = flags["lang_name"]
         max_attempts = int(settings.get("max_attempts") or 3)
         if slot["attempts"] >= max_attempts:
             if slot["status"] != "gave_up":
-                self._set(slot, status="gave_up", detail=f"Tried {slot['attempts']} releases without English")
+                self._set(slot, status="gave_up", detail=f"Tried {slot['attempts']} releases without {ln}")
                 db.log("gave_up", f"{name}: gave up", f"{slot['attempts']} replacements failed.", app, slot["item_id"], slot_id)
-                notify.send("gave_up", f"Gave up on {name}", f"Tried {slot['attempts']} releases, none had English. Reset it in Dubbarr to try again.")
+                notify.send("gave_up", f"Gave up on {name}", f"Tried {slot['attempts']} releases, none had {ln}. Reset it in Dubbarr to try again.")
             return
         if act and not self._budget_ok():
             db.log("info", f"{name}: waiting for the hourly limit", "Max replacements per hour reached; will retry next scan.",
@@ -428,24 +432,24 @@ class Engine:
                 if g2 and g2.get("downloadId") == grab["downloadId"]:
                     group.append(s)
 
-        cands = self._candidates(app, c, slot, group)
+        cands = self._candidates(app, c, slot, group, flags["languages"])
         if not cands:
             for s in group:
                 since, nxt = self._schedule_wait(s)
                 cutoff = int(settings.get("wait_cutoff_months") or 0)
                 if cutoff and now() - since > cutoff * 30 * DAY:
-                    self._set(s, status="gave_up", detail=f"No English release after {cutoff} months")
+                    self._set(s, status="gave_up", detail=f"No {ln} release after {cutoff} months")
                     continue
                 first = s["status"] != "waiting"
                 self._set(s, status="waiting", waiting_since=since, next_check=nxt,
-                          detail="No English release available yet")
+                          detail=f"No {ln} release available yet")
                 if first:
                     db.log("waiting", f"{title} {s['label']}: waiting for dub",
-                           "Checked the indexers; nothing with English yet. Keeping the current file.",
+                           f"Checked the indexers; nothing with {ln} yet. Keeping the current file.",
                            app, s["item_id"], s["slot_id"])
             if slot["status"] != "waiting":
                 notify.send("waiting", f"Waiting for dub: {name}",
-                            f"No English release yet{' (season pack, ' + str(len(group)) + ' episodes)' if len(group) > 1 else ''}. "
+                            f"No {ln} release yet{' (season pack, ' + str(len(group)) + ' episodes)' if len(group) > 1 else ''}. "
                             "Dubbarr will keep checking.")
             return
 
@@ -453,9 +457,9 @@ class Engine:
         was_waiting = slot["status"] == "waiting"
         if not act:
             for s in group:
-                self._set(s, status="missing", detail=f"English release available: {best['title']}")
-            db.log("dub_found", f"{name}: English release found", best["title"], app, slot["item_id"], slot_id)
-            notify.send("dub_found", f"English release found for {name}", f"{best['title']}\nOpen Dubbarr and click Try again.")
+                self._set(s, status="missing", detail=f"{ln} release available: {best['title']}")
+            db.log("dub_found", f"{name}: {ln} release found", best["title"], app, slot["item_id"], slot_id)
+            notify.send("dub_found", f"{ln} release found for {name}", f"{best['title']}\nOpen Dubbarr and click Try again.")
             return
 
         if settings.get("dry_run"):
@@ -467,7 +471,7 @@ class Engine:
             return
 
         # 1) delete file(s) while history still links them, 2) re-monitor (undoes unmonitor-on-delete),
-        # 3) grab the English release, 4) mark the old grab failed so it's blocklisted.
+        # 3) grab the new release, 4) mark the old grab failed so it's blocklisted.
         # Grabbing before step 4 means Sonarr's own "redownload failed" search sees the queue and stands down.
         ids = set()
         for s in group:
@@ -497,7 +501,7 @@ class Engine:
                f"Blocklisted “{slot['release']}” and grabbed “{best['title']}”. Attempt {slot['attempts'] + 1} of {max_attempts}.",
                app, slot["item_id"], slot_id)
         if was_waiting:
-            notify.send("dub_found", f"English dub found for {name}", f"Grabbed {best['title']}")
+            notify.send("dub_found", f"{ln} dub found for {name}", f"Grabbed {best['title']}")
 
     def job_waiting_checks(self):
         due = db.q("SELECT * FROM slots WHERE status='waiting' AND (next_check IS NULL OR next_check<=?) LIMIT 20", (now(),))
@@ -517,7 +521,7 @@ class Engine:
             return
         counts = collections.Counter(r["status"] for r in rows)
         oldest = min((r["waiting_since"] for r in rows if r["waiting_since"]), default=None)
-        lines = [f"{counts.get('waiting', 0)} waiting for dub, {counts.get('missing', 0)} missing English, "
+        lines = [f"{counts.get('waiting', 0)} waiting for dub, {counts.get('missing', 0)} missing their language, "
                  f"{counts.get('review', 0)} need review."]
         if oldest:
             lines.append(f"Oldest wait: {int((now() - oldest) / DAY)} days.")

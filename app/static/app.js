@@ -60,7 +60,7 @@
     unmonitor: ["/api/items/monitor", (a, ids) => ({ app: a, ids, monitored: false }), "Unmonitored"],
     scan: ["/api/items/scan", (a, ids) => ({ app: a, ids }), "Scan queued"],
     rescan: ["/api/items/scan", (a, ids) => ({ app: a, ids, force: true }), "Full re-check queued"],
-    try: ["/api/slots/try", (a, ids) => ({ app: a, ids }), "Searching for English releases"],
+    try: ["/api/slots/try", (a, ids) => ({ app: a, ids }), "Searching for releases in your language"],
     reset: ["/api/slots/reset", (a, ids) => ({ app: a, ids }), "Reset: re-checking"],
     stop: ["/api/slots/stop", (a, ids) => ({ app: a, ids }), "Stopped"],
     accept: ["/api/slots/accept", (a, ids) => ({ app: a, ids }), "Marked OK"],
@@ -152,6 +152,7 @@
         whisper: $("#f-whisper").checked,
         pinned: $("#f-pinned").checked,
         scan_on_save: $("#f-scan").checked,
+        languages: $$(".f-lang:checked", fe).map((c) => c.value),
       };
     }
     function preview() {

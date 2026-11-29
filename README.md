@@ -2,23 +2,24 @@
 
 # Dubbarr
 
-Dubbarr checks the files in Sonarr and Radarr for an **English audio track**. It's built for anime, where releases labeled "Dual Audio" or "Multi" sometimes turn out to be Japanese and Portuguese, or Japanese and other languages (Spanish, German, Italian, French, etc.), with no English at all.
+Dubbarr checks the files in Sonarr and Radarr for an audio track in **the language you choose: English by default**, or Spanish, French, German, Portuguese, Japanese and 25+ others. It's built for anime, where releases labeled "Dual Audio" or "Multi" sometimes turn out to be Japanese and Portuguese, or Japanese and other languages (Spanish, German, Italian, French, etc.), with no English at all. If you need Spanish instead, it catches Japanese + English releases with no Spanish the same way.
 
-- **Passes** any file with an English track, no matter how many other languages it has.
-- **Flags** files with no English and notifies you. You keep the file until something better exists.
-- **Try again** (by button, or automatically per filter) checks the indexers for an English release first. Only if one exists does Dubbarr blocklist the bad release, delete the file, re-monitor the episode and grab the English one.
-- **Waits for dubs:** if nothing English exists yet, the episode goes to *Waiting for dub*. Dubbarr checks weekly, then monthly, with no time limit by default, and keeps your current file in the meantime.
+- **Choose the language:** set a default in Settings (English out of the box), and override it per filter. For example, Anime requires English and a "Latino" filter requires Spanish. Check several languages and any one of them is enough.
+- **Passes** any file with a track in that language, no matter how many other languages it has.
+- **Flags** files without it and notifies you. You keep the file until something better exists.
+- **Try again** (by button, or automatically per filter) checks the indexers for a release in that language first. Only if one exists does Dubbarr blocklist the bad release, delete the file, re-monitor the episode and grab the new one.
+- **Waits for dubs:** if no release in that language exists yet, the episode goes to *Waiting for dub*. Dubbarr checks weekly, then monthly, with no time limit by default, and keeps your current file in the meantime.
 - **Listens to untagged tracks:** when a track has no language tag, Whisper (running locally) listens to a few clips to decide. If it isn't sure, the file goes to *Needs review* and nothing is deleted.
 
 ## How a replacement works
 
 1. Sonarr imports a file, sends Dubbarr a webhook, and Dubbarr checks it within seconds. A scheduled scan catches anything the webhook missed.
 2. Dubbarr reads `audioLanguages` from Sonarr/Radarr's API, which needs no disk access. Before failing a file, it confirms with `ffprobe` if the media folder is mounted.
-3. **No English → Missing English.** You get a notification.
-4. **Try again:** Dubbarr runs Sonarr's interactive search and looks for releases named *ENG / English / Dub / Dual Audio / Multi*. It skips releases that are blocklisted, below your profile's minimum score, or have already failed.
-   - **Found one:** delete the file → re-monitor (undoes Sonarr's *Unmonitor Deleted Episodes*) → grab the English release → mark the old grab failed, which blocklists it. Grabbing before marking failed means Sonarr's own *Redownload Failed* search sees the queue and doesn't grab something else.
+3. **Language not found → Missing language.** You get a notification.
+4. **Try again:** Dubbarr runs Sonarr's interactive search and looks for releases whose names mention the language (e.g. *ENG / English / Dub*, *Latino / Castellano / SPA*, *VF / TRUEFRENCH*), plus *Dual Audio / Multi*, ranked lower. You can edit the words per language in Settings. It skips releases that are blocklisted, below your profile's minimum score, or have already failed.
+   - **Found one:** delete the file → re-monitor (undoes Sonarr's *Unmonitor Deleted Episodes*) → grab the new release → mark the old grab failed, which blocklists it. Grabbing before marking failed means Sonarr's own *Redownload Failed* search sees the queue and doesn't grab something else.
    - **Found nothing:** *Waiting for dub*. Nothing is deleted.
-5. The new file gets checked on import. If it's still not English, the loop repeats, up to *Max tries* (3 by default), then it stops and tells you.
+5. The new file gets checked on import. If it still doesn't have the language, the loop repeats, up to *Max tries* (3 by default), then it stops and tells you.
 6. **Season packs:** if several failed episodes came from the same download, they're handled together and a season pack is preferred.
 
 ## Install
@@ -51,6 +52,7 @@ If your media share writes straight to the array, every import, good or bad, is 
 
 | Setting | Default | What it does |
 |---|---|---|
+| Language | English | Default required audio language. Filters can require others; with several checked, any one is enough |
 | Dry run | on | Log only, change nothing |
 | Max replacements per hour | 5 | Keeps a first big scan from hammering your indexers |
 | Max tries | 3 | Replacements per episode before giving up |
@@ -74,9 +76,9 @@ If your media share writes straight to the array, every import, good or bad, is 
 ## Pages
 
 - **Series / Movies:** monitor toggles, status, the audio found, and bulk Monitor/Unmonitor/Scan.
-- **Needs English / Waiting for dub / Replacing / Needs review:** work queues with bulk Try again, Mark OK, Stop and Reset.
+- **Missing language / Waiting for dub / Replacing / Needs review:** work queues with bulk Try again, Mark OK, Stop and Reset.
 - **Item page:** every file's audio tracks, the result, the release name and per-file actions, plus that show's activity.
-- **Release groups:** which groups' "Dual Audio" releases keep missing English. Good candidates for a negative custom-format score.
+- **Release groups:** which groups' "Dual Audio" releases keep missing your language. Good candidates for a negative custom-format score.
 - **Filters:** Sonarr-style custom filters (tag, series type, genre, root folder, quality profile, original language, network, year, title, status) with All/Any matching.
 - **Activity:** everything Dubbarr did or would have done.
 

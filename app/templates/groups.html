@@ -2,11 +2,11 @@
 {% block title %}Release groups{% endblock %}
 {% block content %}
 <div class="bar"><h1>Release groups</h1></div>
-<p style="margin:0;color:var(--muted);font-size:13px">How often each group's files had English audio. <b>Mislabeled</b> counts releases whose name promised English, Dual Audio or Multi but had no English track. Repeat offenders are good candidates for a negative score in your Sonarr/Radarr custom formats (Settings → Profiles → Release Group).</p>
+<p style="margin:0;color:var(--muted);font-size:13px">How often each group's files had audio in the language you require. <b>Mislabeled</b> counts releases whose name promised that language (or Dual Audio / Multi) but didn't have it. Repeat offenders are good candidates for a negative score in your Sonarr/Radarr custom formats (Settings → Profiles → Release Group).</p>
 <div class="card tablewrap">
   {% if rows %}
   <table>
-    <thead><tr><th>Group</th><th>Passed</th><th>No English</th><th>Mislabeled</th><th>Fail rate</th><th>Last release</th></tr></thead>
+    <thead><tr><th>Group</th><th>Passed</th><th>Missing language</th><th>Mislabeled</th><th>Fail rate</th><th>Last release</th></tr></thead>
     <tbody>
     {% for g in rows %}
       <tr>

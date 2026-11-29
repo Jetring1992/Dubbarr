@@ -17,7 +17,7 @@
       {% for f in pinned %}
       <a class="sub" href="/{{ 'movies' if f.app == 'radarr' else 'series' }}?filter={{ f.id }}">{{ f.name }}</a>
       {% endfor %}
-      <a href="/queue?tab=missing" class="{{ 'on' if path.startswith('/queue') }}">Needs English {% if counts.missing %}<span class="pill o">{{ counts.missing }}</span>{% endif %}</a>
+      <a href="/queue?tab=missing" class="{{ 'on' if path.startswith('/queue') }}">Missing language {% if counts.missing %}<span class="pill o">{{ counts.missing }}</span>{% endif %}</a>
       <a href="/queue?tab=waiting" class="sub">Waiting for dub {% if counts.waiting %}<span class="pill n">{{ counts.waiting }}</span>{% endif %}</a>
       <a href="/queue?tab=replacing" class="sub">Replacing {% if counts.replacing %}<span class="pill b">{{ counts.replacing }}</span>{% endif %}</a>
       <a href="/queue?tab=review" class="sub">Needs review {% if counts.review %}<span class="pill v">{{ counts.review }}</span>{% endif %}</a>

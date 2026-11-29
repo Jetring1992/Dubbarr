@@ -28,8 +28,8 @@
 
 <div class="stats">
   <a class="stat" href="?show=monitored{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Monitored</span><b>{{ stats.monitored }}</b></a>
-  <a class="stat" href="?status=ok{% if flt %}&filter={{ flt.id }}{% endif %}"><span>English ✓</span><b style="color:#7fe0c3">{{ stats.ok }}</b></a>
-  <a class="stat" href="?status=missing{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Missing English</span><b style="color:#f5b06a">{{ stats.missing }}</b></a>
+  <a class="stat" href="?status=ok{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Has language ✓</span><b style="color:#7fe0c3">{{ stats.ok }}</b></a>
+  <a class="stat" href="?status=missing{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Missing language</span><b style="color:#f5b06a">{{ stats.missing }}</b></a>
   <a class="stat" href="?status=replacing{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Replacing</span><b style="color:#8cc8ff">{{ stats.replacing }}</b></a>
   <a class="stat" href="?status=waiting{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Waiting for dub</span><b style="color:#f2cf73">{{ stats.waiting }}</b></a>
   <a class="stat" href="?status=review{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Needs review</span><b style="color:#d4bcff">{{ stats.review }}</b></a>
@@ -66,7 +66,7 @@
         <td><a href="/item/{{ app_name }}/{{ i.item_id }}" style="color:var(--text);font-weight:600">{{ i.title }}</a>
           <div class="sub">{{ i.year or '' }}{% if i.m.series_type %} · {{ i.m.series_type|capitalize }}{% endif %}{% if i.m.seasons %} · {{ i.m.seasons }} season{{ 's' if i.m.seasons != 1 }}{% endif %}</div></td>
         <td style="color:#b8bec6">{% if app_name == 'sonarr' %}{{ i.m.episode_files or 0 }}/{{ i.m.episodes or 0 }}{% else %}{{ 'Yes' if i.m.has_file else '—' }}{% endif %}</td>
-        <td>{% if i.monitored %}<span class="badge b-{{ st[1] }}">{{ st[0] }}</span>{% else %}<span class="badge b-off">Not monitored</span>{% endif %}</td>
+        <td>{% if i.monitored %}<span class="badge b-{{ st[1] }}">{{ st[0].format(i.ln) }}</span>{% else %}<span class="badge b-off">Not monitored</span>{% endif %}</td>
         <td class="mono" style="color:#b8bec6">{{ i.audio_summary or '—' }}</td>
         <td style="color:var(--muted);font-size:13px">{{ i.last_scan|ago }}</td>
         <td style="font-size:12px;color:var(--muted)">{{ i.m.tag|join(', ') }}</td>

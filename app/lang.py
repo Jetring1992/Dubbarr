@@ -1,4 +1,4 @@
-"""Work out whether a file has English audio.
+"""Work out whether a file has audio in a wanted language (English by default).
 
 Order of evidence:
   1. Sonarr/Radarr's mediaInfo.audioLanguages (no disk access).
@@ -12,43 +12,19 @@ import subprocess
 import tempfile
 import threading
 
-from . import settings
+from . import languages, settings
 
 log = logging.getLogger("dubbarr.lang")
 
-ENGLISH = {"eng", "en", "english", "en-us", "en-gb"}
-UNKNOWN = {"", "und", "unknown", "undetermined", "zxx", "mis", "?"}
-
-NAMES = {
-    "jpn": "JPN", "ja": "JPN", "japanese": "JPN",
-    "eng": "ENG", "en": "ENG", "english": "ENG",
-    "por": "POR", "pt": "POR", "portuguese": "POR", "pt-br": "POR", "portuguese (brazil)": "POR",
-    "spa": "SPA", "es": "SPA", "spanish": "SPA", "spanish (latino)": "SPA",
-    "fre": "FRE", "fra": "FRE", "fr": "FRE", "french": "FRE",
-    "ger": "GER", "deu": "GER", "de": "GER", "german": "GER",
-    "ita": "ITA", "it": "ITA", "italian": "ITA",
-    "kor": "KOR", "ko": "KOR", "korean": "KOR",
-    "chi": "CHI", "zho": "CHI", "zh": "CHI", "chinese": "CHI", "mandarin": "CHI", "cantonese": "CHI",
-    "rus": "RUS", "ru": "RUS", "russian": "RUS",
-    "ara": "ARA", "ar": "ARA", "arabic": "ARA",
-    "hin": "HIN", "hi": "HIN", "hindi": "HIN",
-}
-
-
-def classify(code):
-    c = (code or "").strip().lower()
-    if c in ENGLISH:
-        return "eng"
-    if c in UNKNOWN:
+def classify(code, wanted):
+    c = languages.canonical(code)
+    if not c:
         return "unknown"
-    return "other"
+    return "want" if c in wanted else "other"
 
 
 def label(code):
-    c = (code or "").strip().lower()
-    if c in UNKNOWN:
-        return "UND"
-    return NAMES.get(c, c[:3].upper() or "UND")
+    return languages.short(languages.canonical(code))
 
 
 def parse_api_languages(raw):
@@ -60,8 +36,8 @@ def parse_api_languages(raw):
     return [p.strip() for p in raw.split("/") if p.strip()]
 
 
-def tracks_from_codes(codes):
-    return [{"label": label(c), "kind": classify(c)} for c in codes]
+def tracks_from_codes(codes, wanted):
+    return [{"label": label(c), "kind": classify(c, wanted)} for c in codes]
 
 
 def summarize(tracks):
@@ -90,9 +66,9 @@ def probe(path):
         lang = tags.get("language") or tags.get("LANGUAGE") or ""
         title = tags.get("title") or tags.get("TITLE") or ""
         # some groups leave language empty but say it in the title ("English 5.1")
-        if classify(lang) == "unknown" and title:
-            for word in title.lower().replace("-", " ").split():
-                if word in NAMES:
+        if not languages.canonical(lang) and title:
+            for word in title.lower().replace("-", " ").replace("(", " ").split():
+                if languages.canonical(word) in languages.LANGS:
                     lang = word
                     break
         streams.append({"index": i, "lang": lang, "title": title})
@@ -176,35 +152,38 @@ def whisper_detect(path, audio_index):
 
 # ---------------------------------------------------------------- verdict
 
-def evaluate(langs_raw, path=None, use_whisper=True, probe_always=False):
+def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     """Decide a file's status.
 
+    wanted: canonical language codes, any one of which is enough (default from Settings).
     Returns dict(status, detail, tracks) where status is:
-      ok      - an English track is present
-      missing - every track has a language and none is English
+      ok      - a wanted-language track is present
+      missing - every track has a language and none is wanted
       review  - can't tell (untagged tracks and Whisper unavailable/unsure)
     """
+    wanted = set(wanted or languages.default_codes())
+    want_name = languages.names(sorted(wanted, key=lambda c: c != "eng"))
     codes = parse_api_languages(langs_raw)
-    tracks = tracks_from_codes(codes)
-    if any(t["kind"] == "eng" for t in tracks) and not probe_always:
-        return {"status": "ok", "detail": "English track found", "tracks": tracks}
+    tracks = tracks_from_codes(codes, wanted)
+    if any(t["kind"] == "want" for t in tracks):
+        return {"status": "ok", "detail": f"{want_name} track found", "tracks": tracks}
 
     local = settings.map_path(path) if path else None
     streams = probe(local) if local else None
     if streams is not None:
-        tracks = [{"label": label(s["lang"]), "kind": classify(s["lang"]), "index": s["index"]}
+        tracks = [{"label": label(s["lang"]), "kind": classify(s["lang"], wanted), "index": s["index"]}
                   for s in streams]
         if not tracks:
             return {"status": "review", "detail": "No audio tracks found in file", "tracks": []}
 
-    if any(t["kind"] == "eng" for t in tracks):
-        return {"status": "ok", "detail": "English track found", "tracks": tracks}
+    if any(t["kind"] == "want" for t in tracks):
+        return {"status": "ok", "detail": f"{want_name} track found", "tracks": tracks}
 
     unknown = [t for t in tracks if t["kind"] == "unknown"]
     if not tracks:
         return {"status": "review", "detail": "Sonarr/Radarr reported no audio languages", "tracks": []}
     if not unknown:
-        return {"status": "missing", "detail": f"No English audio ({summarize(tracks)})", "tracks": tracks}
+        return {"status": "missing", "detail": f"No {want_name} audio ({summarize(tracks)})", "tracks": tracks}
 
     # untagged tracks: only Whisper can settle it
     if streams is None:
@@ -217,19 +196,20 @@ def evaluate(langs_raw, path=None, use_whisper=True, probe_always=False):
     threshold = float(settings.get("whisper_threshold") or 0.7)
     unsure = False
     for t in unknown:
-        lang, conf, _ = whisper_detect(local, t["index"])
-        if lang is None:
+        wlang, conf, _ = whisper_detect(local, t["index"])
+        if wlang is None:
             unsure = True
             continue
-        t["whisper"] = {"lang": lang, "conf": round(conf, 2)}
+        code = languages.whisper_to_code(wlang)
+        t["whisper"] = {"lang": code, "conf": round(conf, 2)}
         if conf >= threshold:
-            t["kind"] = "whisper_eng" if lang == "en" else "whisper_other"
-            t["label"] = f"UND → {label(lang)}"
-            if lang == "en":
-                return {"status": "ok", "detail": f"Whisper: English ({conf:.0%})", "tracks": tracks}
+            t["kind"] = "whisper_want" if code in wanted else "whisper_other"
+            t["label"] = f"UND → {languages.short(code)}"
+            if code in wanted:
+                return {"status": "ok", "detail": f"Whisper: {languages.name(code)} ({conf:.0%})", "tracks": tracks}
         else:
             unsure = True
-            t["label"] = f"UND → {label(lang)}?"
+            t["label"] = f"UND → {languages.short(code)}?"
     if unsure:
         return {"status": "review", "detail": "Whisper wasn't confident about an untagged track", "tracks": tracks}
-    return {"status": "missing", "detail": f"No English audio ({summarize(tracks)})", "tracks": tracks}
+    return {"status": "missing", "detail": f"No {want_name} audio ({summarize(tracks)})", "tracks": tracks}

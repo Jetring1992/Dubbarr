@@ -12,10 +12,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import arr, auth, db, filters, lang, notify, settings
+from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -37,8 +37,8 @@ app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="
 templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
 
 STATUS = {
-    "ok": ("English ✓", "ok"),
-    "missing": ("Missing English", "miss"),
+    "ok": ("{} ✓", "ok"),
+    "missing": ("Missing {}", "miss"),
     "replacing": ("Replacing", "rep"),
     "waiting": ("Waiting for dub", "wait"),
     "review": ("Needs review", "rev"),
@@ -72,6 +72,9 @@ templates.env.filters["jload"] = lambda s: db.jload(s, []) or []
 templates.env.filters["dt"] = lambda ts: datetime.fromtimestamp(ts).strftime("%b %d, %H:%M") if ts else ""
 templates.env.globals["STATUS"] = STATUS
 templates.env.globals["version"] = __version__
+templates.env.globals["lang_choices"] = languages.choices
+templates.env.filters["langname"] = languages.name
+templates.env.globals["default_lang"] = lambda: languages.names(languages.default_codes())
 
 
 # ------------------------------------------------------------------ middleware
@@ -270,8 +273,10 @@ def library(request, app_name, page_title):
         items = [i for i in items if i["monitored"]]
     elif show == "unmonitored":
         items = [i for i in items if not i["monitored"]]
+    flist = filters.all_filters()
     for i in items:
         i["m"] = db.jload(i["meta"], {}) or {}
+        i["ln"] = filters.item_flags(i, flist)["lang_name"]
     mon = [i for i in items if i["monitored"]]
     stats = {k: sum(1 for i in mon if i["status"] == k) for k in ("ok", "missing", "replacing", "waiting", "review", "gave_up")}
     stats["monitored"] = len(mon)
@@ -308,7 +313,7 @@ def item_page(request: Request, app_name: str, item_id: int):
                   app_name=app_name)
 
 
-QUEUE_TABS = [("missing", "Needs English"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
+QUEUE_TABS = [("missing", "Missing language"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
               ("review", "Needs review"), ("gave_up", "Gave up")]
 
 
@@ -318,8 +323,12 @@ def queue_page(request: Request):
     if tab not in dict(QUEUE_TABS):
         tab = "missing"
     order = "s.waiting_since" if tab == "waiting" else "s.updated_at DESC"
-    rows = db.q(f"SELECT s.*, i.title FROM slots s JOIN items i ON i.app=s.app AND i.item_id=s.item_id "
-                f"WHERE s.status=? ORDER BY {order} LIMIT 1000", (tab,))
+    rows = db.q(f"SELECT s.*, i.title, i.meta, i.year, i.status AS item_status FROM slots s JOIN items i "
+                f"ON i.app=s.app AND i.item_id=s.item_id WHERE s.status=? ORDER BY {order} LIMIT 1000", (tab,))
+    flist = filters.all_filters()
+    for r in rows:
+        r["ln"] = filters.item_flags({"app": r["app"], "title": r["title"], "year": r["year"], "meta": r["meta"],
+                                      "status": r["item_status"]}, flist)["lang_name"]
     return render(request, "queue.html", rows=rows, tab=tab, tabs=QUEUE_TABS)
 
 
@@ -349,7 +358,7 @@ def filters_page(request: Request):
     current = None
     if fid == "new":
         current = {"id": None, "name": "", "app": "both", "match": "any", "conditions": "[]", "auto_monitor": 1,
-                   "auto_replace": 0, "whisper": 1, "pinned": 0, "scan_on_save": 1}
+                   "auto_replace": 0, "whisper": 1, "pinned": 0, "scan_on_save": 1, "languages": "[]"}
     elif fid and fid.isdigit():
         current = filters.get(int(fid))
     elif flist:
@@ -455,8 +464,9 @@ async def api_filter_save(request: Request):
     data = await body(request)
     f = filters.clean(data)
     fid = data.get("id")
-    cols = ["name", "app", "match", "conditions", "auto_monitor", "auto_replace", "whisper", "pinned", "scan_on_save"]
-    vals = [f[c] if c != "conditions" else json.dumps(f[c]) for c in cols]
+    cols = ["name", "app", "match", "conditions", "auto_monitor", "auto_replace", "whisper", "pinned", "scan_on_save",
+            "languages"]
+    vals = [json.dumps(f[c]) if c in ("conditions", "languages") else f[c] for c in cols]
     if fid and str(fid).isdigit() and filters.get(int(fid)):
         db.x(f"UPDATE filters SET {','.join(c + '=?' for c in cols)} WHERE id=?", (*vals, int(fid)))
         fid = int(fid)
@@ -480,6 +490,7 @@ async def api_filter_preview(request: Request):
     data = await body(request)
     f = filters.clean(data)
     f["conditions"] = json.dumps(f["conditions"])
+    f["languages"] = json.dumps(f["languages"])
     items = db.q("SELECT * FROM items")
     hits = [i for i in items if filters.matches(i, f)]
     return {"series": sum(1 for i in hits if i["app"] == "sonarr"), "movies": sum(1 for i in hits if i["app"] == "radarr")}
@@ -496,7 +507,7 @@ SETTING_TYPES = {
     "dry_run": bool, "scan_interval_min": int, "max_actions_per_hour": int, "max_attempts": int,
     "replace_timeout_hours": int, "wait_weekly_weeks": int, "wait_cutoff_months": int,
     "whisper_enabled": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
-    "path_mappings": str, "english_regex": str, "explicit_english_regex": str,
+    "path_mappings": str, "language_keywords": str, "default_languages": list,
     "notify_urls": str, "notify_events": list, "digest_enabled": bool,
     "plex_url": str, "plex_token": str, "plex_path_mappings": str,
     "auth_method": str, "auth_required": str,
@@ -525,6 +536,8 @@ async def api_settings(request: Request):
                 v = max(lo, min(hi, v))
             elif typ is float:
                 v = max(0.3, min(0.99, float(v)))
+            elif typ is list and k == "default_languages":
+                v = languages.clean_codes(v) or ["eng"]
             elif typ is list:
                 v = [e for e in v if e in notify.EVENTS]
             else:
@@ -535,9 +548,11 @@ async def api_settings(request: Request):
         if k.endswith("_url") and k != "notify_urls" and v and not re.match(r"^https?://", v):
             errors.append(k)
             continue
-        if k in ("english_regex", "explicit_english_regex"):
+        if k == "language_keywords":
             try:
-                re.compile(v)
+                for line in v.splitlines():
+                    if "=" in line:
+                        re.compile(line.split("=", 1)[1])
             except re.error:
                 errors.append(k)
                 continue

@@ -30,8 +30,8 @@ DEFAULTS = {
     "whisper_threshold": 0.70,
     "whisper_clips": 3,
     "path_mappings": "",               # lines of  /path/in/sonarr=/path/in/dubbarr
-    "english_regex": r"(?i)\b(eng(lish)?([ ._-]?dub(bed)?)?|dual[ ._-]?audio|multi([ ._-]?audio)?|dubbed|en\+ja|ja\+en)\b",
-    "explicit_english_regex": r"(?i)\b(eng(lish)?([ ._-]?dub(bed)?)?|dubbed)\b",
+    "default_languages": ["eng"],       # any one of these is enough; filters can override
+    "language_keywords": "",           # lines of  spa=regex  to override release-name words
     # notifications (Apprise URLs, one per line)
     "notify_urls": "",
     "notify_events": ["missing", "replaced", "waiting", "dub_found", "gave_up", "review"],

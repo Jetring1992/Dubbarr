@@ -19,6 +19,16 @@
   </section>
   {% endfor %}
 
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Language</h2>
+    <p class="sub" style="margin:0">The audio language every file must have, unless a filter says otherwise. If you check more than one, any of them is enough. Default: English.</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">
+      {% for code, lname in lang_choices() %}
+      <label class="btn sm" style="cursor:pointer"><input type="checkbox" name="default_languages" data-list="1" value="{{ code }}" {{ 'checked' if code in s.default_languages }}> {{ lname }}</label>
+      {% endfor %}
+    </div>
+  </section>
+
   <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
     <h2>Behaviour</h2>
     <label class="row"><span class="toggle"><input type="checkbox" name="dry_run" {{ 'checked' if s.dry_run }}><span></span></span>
@@ -52,11 +62,9 @@
     </div>
     <label class="field">Path mappings, one per line: <code>/path/in/sonarr=/path/in/dubbarr</code>. Needed for ffprobe and Whisper; leave empty if the paths match.
       <textarea class="input" name="path_mappings" placeholder="/data/media=/media">{{ s.path_mappings }}</textarea></label>
-    <details><summary>Advanced: what counts as an English release name</summary>
-      <div class="grid2" style="margin-top:12px">
-        <label class="field">Candidate regex (release must match)<input class="input mono" name="english_regex" value="{{ s.english_regex }}"></label>
-        <label class="field">Preferred regex (ranked first)<input class="input mono" name="explicit_english_regex" value="{{ s.explicit_english_regex }}"></label>
-      </div></details>
+    <details><summary>Advanced: release-name words per language</summary>
+      <p class="sub">Dubbarr looks for these words in release names when searching for a replacement (plus “Dual Audio” and “Multi” for every language, ranked lower). Override one per line as <code>code=regex</code>, e.g. <code>spa=spa|latino|castellano</code>. Codes: {% for c, n in lang_choices() %}{{ c }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</p>
+      <textarea class="input" name="language_keywords" placeholder="spa=spa|spanish|latino|castellano">{{ s.language_keywords }}</textarea></details>
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
