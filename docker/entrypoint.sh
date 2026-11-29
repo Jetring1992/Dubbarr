@@ -3,7 +3,7 @@
 # If the container is already started as a normal user (compose `user:`), just run.
 set -e
 
-CMD="python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-9789} --no-server-header"
+CMD="python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-6363} --no-server-header"
 
 if [ "$(id -u)" = "0" ]; then
   mkdir -p /config

@@ -12,7 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HUB_OFFLINE=1 \
     PUID=99 \
     PGID=100 \
-    PORT=9789
+    PORT=6363
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg tini \
@@ -32,9 +32,9 @@ COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod 755 /entrypoint.sh
 
 VOLUME /config
-EXPOSE 9789
+EXPOSE 6363
 
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s \
-  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','9789'), timeout=4)" || exit 1
+  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','6363'), timeout=4)" || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

@@ -5,7 +5,7 @@ services:
     container_name: dubbarr
     restart: unless-stopped
     ports:
-      - "9789:9789"       # keep this on your LAN / VPN only
+      - "6363:6363"       # keep this on your LAN / VPN only
     environment:
       - TZ=America/New_York
       - PUID=99           # Unraid default: nobody

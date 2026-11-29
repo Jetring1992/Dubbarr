@@ -27,7 +27,7 @@ Dubbarr checks the files in Sonarr and Radarr for an **English audio track**. It
 
 1. Docker → Add Container → Template: paste the URL of [`unraid/dubbarr.xml`](unraid/dubbarr.xml) (or fill in the fields from it).
 2. Map `/config` to appdata and your media share **read-only**.
-3. Open `http://SERVER:9789` and create your login.
+3. Open `http://SERVER:6363` and create your login.
 
 ### Docker Compose
 
@@ -69,7 +69,7 @@ If your media share writes straight to the array, every import, good or bad, is 
 - Sonarr/Radarr/Plex keys are masked in the UI and never logged. They can come from env vars or Docker secrets (`SONARR_API_KEY_FILE=/run/secrets/...`).
 - The container runs as `PUID:PGID` with a read-only filesystem, media mounted read-only, and no outbound internet needed (the Whisper model is built into the image).
 - Deletes only happen through Sonarr/Radarr's API, never directly on disk.
-- Don't expose port 9789 to the internet. Behind a reverse proxy, use *Authentication required: Enabled*, because every proxied request looks local.
+- Don't expose port 6363 to the internet. Behind a reverse proxy, use *Authentication required: Enabled*, because every proxied request looks local.
 
 ## Pages
 
@@ -85,7 +85,7 @@ If your media share writes straight to the array, every import, good or bad, is 
 ```bash
 pip install -r requirements.txt
 python -m tests.smoke_test          # end-to-end test against a fake Sonarr/Radarr
-DUBBARR_CONFIG=./config uvicorn app.main:app --reload --port 9789
+DUBBARR_CONFIG=./config uvicorn app.main:app --reload --port 6363
 ```
 
 Python 3.12 + FastAPI + SQLite. Background work runs on a single worker thread, so actions never race each other.
