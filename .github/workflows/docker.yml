@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install fastapi uvicorn jinja2 httpx itsdangerous python-multipart apprise
       - run: python -m tests.smoke_test
 
