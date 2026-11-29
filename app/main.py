@@ -598,6 +598,7 @@ async def api_settings(request: Request):
     data = await body(request)
     errors = []
     was_dry = settings.get("dry_run")
+    before = {k: settings.get(k) for k in ("sonarr_url", "sonarr_api_key", "radarr_url", "radarr_api_key")}
     for k, typ in SETTING_TYPES.items():
         if k not in data or settings.env_value(k) is not None:
             continue
@@ -642,6 +643,9 @@ async def api_settings(request: Request):
         if k == "primary_language" and v not in languages.LANGS:
             continue
         settings.set(k, v)
+    if any(settings.get(k) != v for k, v in before.items()):
+        # Sonarr/Radarr connection changed: pull the library (and its languages) now instead of at the next scan
+        engine.enqueue("full_scan")
     if was_dry and not settings.get("dry_run"):
         # dry run just ended: carry out the strips that were only previewed
         for r in db.q("SELECT app, slot_id FROM slots WHERE strip_state='dry_run' AND status='ok'"):
