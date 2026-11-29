@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ dict(tabs)[tab] }}{% endblock %}
+{% block content %}
+<div class="bar"><h1>{{ dict(tabs)[tab] }}</h1></div>
+<div class="tabs" role="tablist">
+  {% for k, label in tabs %}<a href="/queue?tab={{ k }}" class="{{ 'on' if k == tab }}" role="tab" aria-selected="{{ 'true' if k == tab else 'false' }}">{{ label }}{% if counts.get(k) %} ({{ counts.get(k) }}){% endif %}</a>{% endfor %}
+</div>
+<p style="margin:0;color:var(--muted);font-size:13px">
+{% if tab == 'missing' %}Files with no English audio. You still have the file. Try again searches for an English release and only replaces the file if one exists.
+{% elif tab == 'waiting' %}No English release exists yet. Dubbarr checks weekly at first, then monthly, and keeps the current file until a dub shows up.
+{% elif tab == 'replacing' %}The old release was blocklisted and an English candidate was grabbed. The new file gets checked as soon as it imports.
+{% elif tab == 'review' %}Dubbarr couldn't tell (untagged audio, or Whisper wasn't sure). Nothing was deleted. Check it yourself, then mark it OK or try again.
+{% else %}Stopped after the max number of tries, or stopped by you. Reset to start over.{% endif %}
+</p>
+<div class="selbar">
+  <span class="selcount" style="font-weight:600;color:var(--acc-text)">0 selected</span>
+  {% if tab in ('missing','waiting','review','gave_up') %}<button class="btn sm" data-bulk="try">Try again</button>{% endif %}
+  {% if tab == 'review' %}<button class="btn sm" data-bulk="accept">Mark OK</button>{% endif %}
+  {% if tab in ('waiting','missing','review') %}<button class="btn sm" data-bulk="stop">Stop</button>{% endif %}
+  <button class="btn sm" data-bulk="reset">Reset</button>
+</div>
+<div class="card tablewrap">
+  {% if rows %}
+  <table>
+    <thead><tr><th style="width:28px"><input type="checkbox" data-select-all aria-label="Select all"></th><th>Title</th><th>Audio</th><th>Details</th><th>{{ 'Waiting' if tab == 'waiting' else 'Updated' }}</th><th>Tries</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td><input type="checkbox" class="rowcheck" value="{{ r.slot_id }}" data-app="{{ r.app }}" aria-label="Select {{ r.title }} {{ r.label }}"></td>
+        <td><a href="/item/{{ r.app }}/{{ r.item_id }}" style="color:var(--text);font-weight:600">{{ r.title }}</a> <span class="mono" style="color:var(--muted)">{{ r.label if r.app == 'sonarr' }}</span>
+          <div class="sub mono" style="overflow-wrap:anywhere">{{ r.release or '' }}</div></td>
+        <td>{% for t in r.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}</span>{% endfor %}</td>
+        <td style="color:var(--muted);font-size:13px">{{ r.detail or '' }}{% if tab == 'waiting' and r.next_check %}<div class="sub">Next check {{ r.next_check|ago }}</div>{% endif %}</td>
+        <td style="color:var(--muted);font-size:13px;white-space:nowrap">{% if tab == 'waiting' %}{{ r.waiting_since|ago|replace(' ago','') }}{% else %}{{ r.updated_at|ago }}{% endif %}</td>
+        <td style="color:var(--muted)">{{ r.attempts }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<div class="empty">Nothing here.</div>{% endif %}
+</div>
+{% endblock %}

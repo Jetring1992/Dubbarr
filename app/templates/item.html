@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }}{% endblock %}
+{% block content %}
+<a href="/{{ 'series' if app_name == 'sonarr' else 'movies' }}" style="font-size:13px">← {{ 'Series' if app_name == 'sonarr' else 'Movies' }}</a>
+<div class="card pad bar">
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <h1>{{ item.title }}</h1>
+    <span style="color:var(--muted);font-size:13px">
+      {{ item.year or '' }}{% if item.m.series_type %} · {{ item.m.series_type|capitalize }}{% endif %}
+      {% if item.m.quality_profile %} · Quality profile: {{ item.m.quality_profile }}{% endif %}
+      {% if item.m.tag %} · Tags: {{ item.m.tag|join(', ') }}{% endif %}
+      {% if flags.filters %} · Filters: {{ flags.filters|join(', ') }}{% endif %}
+    </span>
+    <span style="color:var(--muted);font-size:12px">Auto replace: {{ 'on' if flags.auto_replace else 'off (use Try again)' }} · Whisper: {{ 'on' if flags.whisper else 'off' }}</span>
+  </div>
+  <div class="right">
+    <label class="row" style="padding:0">Monitored <span class="toggle"><input type="checkbox" class="mon-toggle" data-app="{{ app_name }}" data-id="{{ item.item_id }}" {{ 'checked' if item.monitored }} aria-label="Monitored"><span></span></span></label>
+    <button class="btn pri" data-act="rescan" data-app="{{ app_name }}" data-id="{{ item.item_id }}">Re-check files</button>
+  </div>
+</div>
+
+<div class="split">
+  <div class="wide" style="display:flex;flex-direction:column;gap:16px">
+    {% if not slots %}<div class="card empty">No files checked yet. {% if item.monitored %}A scan is on its way.{% else %}Turn on monitoring to check this one.{% endif %}</div>{% endif %}
+    {% for season, rows in seasons.items() %}
+    <section class="card tablewrap" aria-label="Season {{ season }}">
+      <div class="bar" style="padding:16px 20px">
+        <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
+        <span style="font-size:12px;color:var(--muted)">{{ rows|length }} file{{ 's' if rows|length != 1 }} · {{ rows|selectattr('status','equalto','ok')|list|length }} English ✓</span>
+      </div>
+      <table>
+        <thead><tr><th>{{ 'Ep' if app_name == 'sonarr' else '' }}</th><th>Audio tracks</th><th>Result</th><th>Release</th><th></th></tr></thead>
+        <tbody>
+        {% for s in rows %}
+          {% set st = STATUS.get(s.status, STATUS.unscanned) %}
+          <tr>
+            <td class="mono" style="color:var(--muted)">{{ s.label }}</td>
+            <td>{% for t in s.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}{% if t.whisper %} {{ (t.whisper.conf * 100)|round|int }}%{% endif %}</span>{% else %}<span style="color:var(--dim)">—</span>{% endfor %}</td>
+            <td><span class="badge b-{{ st[1] }}">{{ st[0] }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
+              <div class="sub">{{ s.detail or '' }}</div>
+              {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>
+            <td class="mono" style="color:var(--dim);max-width:320px;overflow-wrap:anywhere">{{ s.release or '' }}</td>
+            <td style="white-space:nowrap">
+              {% if s.status in ('missing','waiting','review') %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Try again</button>{% endif %}
+              {% if s.status == 'review' %}<button class="btn sm" data-act="accept" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Mark OK</button>{% endif %}
+              {% if s.status == 'waiting' %}<button class="btn sm" data-act="stop" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Stop waiting</button>{% endif %}
+              {% if s.status in ('gave_up','replacing') or s.attempts %}<button class="btn sm" data-act="reset" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Reset</button>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+    {% endfor %}
+  </div>
+  <section class="card pad narrow" aria-label="Activity">
+    <h2 style="margin-bottom:8px">Activity</h2>
+    {% for a in acts %}
+    <div class="log"><span class="dot k-{{ a.kind }}"></span><div style="min-width:0">
+      <div style="font-weight:500">{{ a.title }}</div>
+      <div class="sub" style="color:var(--muted)">{{ a.message }}</div>
+      <div class="sub">{{ a.ts|ago }}</div></div></div>
+    {% else %}<div class="sub">Nothing yet.</div>{% endfor %}
+  </section>
+</div>
+{% endblock %}

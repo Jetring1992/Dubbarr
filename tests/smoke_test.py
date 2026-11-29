@@ -1,0 +1,161 @@
+"""End-to-end smoke test against the fake Sonarr/Radarr.  Run:  python -m tests.smoke_test"""
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+
+CFG = tempfile.mkdtemp(prefix="dubbarr-test-")
+os.environ["DUBBARR_CONFIG"] = CFG
+os.environ["DUBBARR_NO_WORKER"] = "1"
+
+import uvicorn  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tests import mock_arr  # noqa: E402
+
+PORT = 18989
+threading.Thread(target=lambda: uvicorn.run(mock_arr.app, host="127.0.0.1", port=PORT, log_level="error"),
+                 daemon=True).start()
+time.sleep(1.5)
+
+from app import db, settings  # noqa: E402
+from app.engine import engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+ok = True
+
+
+def check(cond, msg):
+    global ok
+    print(("PASS " if cond else "FAIL ") + msg)
+    ok = ok and cond
+
+
+def slot(sid, app_name="sonarr"):
+    return db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app_name, sid))
+
+
+with TestClient(app, base_url="http://localhost") as c:
+    # ---- first run: setup required
+    r = c.get("/series", follow_redirects=False)
+    check(r.status_code == 303 and r.headers["location"] == "/setup", "redirects to /setup before a login exists")
+    r = c.get("/setup")
+    csrf = c.cookies.get("dubbarr_csrf")
+    check(bool(csrf) and csrf in r.text, "setup page carries a CSRF token")
+    r = c.post("/setup", data={"csrf": "wrong", "username": "jk", "password": "password123", "password2": "password123"},
+               follow_redirects=False)
+    check(not db.q1("SELECT 1 FROM users"), "setup rejects a bad CSRF token")
+    r = c.post("/setup", data={"csrf": csrf, "username": "jk", "password": "password123", "password2": "password123",
+                               "auth_method": "forms", "auth_required": "enabled"}, follow_redirects=False)
+    check(r.status_code == 303 and c.cookies.get("dubbarr_session"), "setup creates login + session")
+
+    # ---- auth
+    anon = TestClient(app, base_url="http://localhost")
+    check(anon.get("/series", follow_redirects=False).status_code == 303, "anonymous user is sent to login")
+    check(anon.post("/api/scan").status_code in (401, 403), "anonymous API call refused")
+    check(c.post("/api/scan").status_code == 403, "logged-in API call without CSRF header refused")
+    h = {"X-CSRF-Token": csrf}
+    check(c.get("/api/status").status_code == 200, "logged-in GET works")
+    key = settings.get("api_key")
+    check(anon.get("/api/status", headers={"X-Api-Key": key}).status_code == 200, "API key works")
+    check(anon.post("/api/webhook/sonarr?apikey=bad", json={}).status_code == 401, "webhook rejects bad key")
+    for _ in range(5):
+        anon.post("/login", data={"csrf": anon.cookies.get("dubbarr_csrf", ""), "username": "jk", "password": "nope"})
+    anon.get("/login")
+    r = anon.post("/login", data={"csrf": anon.cookies.get("dubbarr_csrf"), "username": "jk", "password": "password123"})
+    check(r.status_code == 429, "login is rate limited after 5 failures")
+
+    # ---- settings
+    r = c.post("/api/settings", headers=h, json={"sonarr_url": f"http://127.0.0.1:{PORT}", "sonarr_api_key": "testkey",
+                                                  "radarr_url": f"http://127.0.0.1:{PORT}", "radarr_api_key": "testkey",
+                                                  "dry_run": True, "whisper_enabled": False})
+    check(r.status_code == 200, "settings saved")
+    page = c.get("/settings").text
+    check("testkey" not in page, "API keys are masked on the settings page")
+    check(c.post("/api/settings/test/sonarr", headers=h, json={}).json().get("version") == "4.0.99", "test connection")
+
+    # ---- filter: Anime, auto-monitor
+    r = c.post("/api/filters", headers=h, json={"name": "Anime", "app": "both", "match": "any",
+                                                 "conditions": [{"field": "series_type", "op": "is", "value": "anime"},
+                                                                {"field": "tag", "op": "is", "value": "anime"}],
+                                                 "auto_monitor": True, "whisper": True, "scan_on_save": False})
+    check(r.status_code == 200, "filter saved")
+    engine.job_sync("sonarr")
+    engine.job_sync("radarr")
+    mon = {(i["app"], i["item_id"]) for i in db.q("SELECT * FROM items WHERE monitored=1")}
+    check(mon == {("sonarr", 1), ("radarr", 7)}, f"auto-monitor picked anime only: {mon}")
+
+    # ---- scan
+    engine.job_scan_item("sonarr", 1)
+    check(slot(11)["status"] == "ok", "JPN+ENG passes")
+    check(slot(12)["status"] == "missing", "JPN+POR flagged missing English")
+    check(slot(13)["status"] == "review", "untagged audio goes to review, not deleted")
+
+    # ---- dry run: no changes
+    mock_arr.calls.clear()
+    engine.job_try("sonarr", 12, True, True)
+    destructive = [x for x in mock_arr.calls if x[0] in ("delete_episodefile", "grab", "mark_failed")]
+    check(not destructive and slot(12)["detail"].startswith("Dry run"), "dry run only logs")
+    check("GroupE" in slot(12)["detail"], "prefers the explicit ENG Dub release")
+
+    # ---- live replace
+    settings.set("dry_run", False)
+    mock_arr.calls.clear()
+    engine.job_try("sonarr", 12, True, True)
+    names = [x[0] for x in mock_arr.calls]
+    check(names.index("delete_episodefile") < names.index("monitor") < names.index("grab") < names.index("mark_failed"),
+          f"order: delete → monitor → grab → mark failed ({names})")
+    check(("grab", "g-engdub") in mock_arr.calls, "grabbed the ENG dub release")
+    check(("mark_failed", 501) in mock_arr.calls, "blocklisted the original grab")
+    s12 = slot(12)
+    check(s12["status"] == "replacing" and s12["attempts"] == 1, "slot is replacing, attempt 1")
+
+    # new file arrives with English
+    mock_arr.S["files"][104] = {"id": 104, "seriesId": 1, "seasonNumber": 1, "path": "/tv/Dan Da Dan/S01E02b.mkv",
+                                "sceneName": "Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE", "releaseGroup": "GroupE",
+                                "mediaInfo": {"audioLanguages": "Japanese/English"}}
+    for e in mock_arr.S["episodes"]:
+        if e["id"] == 12:
+            e["episodeFileId"] = 104
+    engine.job_scan_item("sonarr", 1)
+    check(slot(12)["status"] == "ok", "replacement with English marked OK")
+    g = db.q1("SELECT * FROM groups WHERE name='GroupB'")
+    check(g and g["failed"] == 1 and g["claimed_failed"] == 1, "GroupB counted as mislabeled")
+
+    # ---- waiting for dub (movie with no candidates)
+    engine.job_scan_item("radarr", 7)
+    check(slot(7, "radarr")["status"] == "missing", "movie without English flagged")
+    mock_arr.calls.clear()
+    engine.job_try("radarr", 7, True, True)
+    s7 = slot(7, "radarr")
+    check(s7["status"] == "waiting" and s7["next_check"] > time.time() + 6 * 86400, "no candidates → waiting, next check in a week")
+    check(not [x for x in mock_arr.calls if x[0] in ("delete_episodefile", "grab")], "waiting deletes nothing")
+    # dub shows up later; auto-replace off → notify only
+    mock_arr.S["movie_releases"] = [{"guid": "m-eng", "indexerId": 1, "title": "Some.Anime.Movie.2023.1080p.Dual.Audio-GroupQ",
+                                     "rejected": False, "rejections": []}]
+    db.x("UPDATE slots SET next_check=0 WHERE app='radarr'")
+    engine.job_waiting_checks()
+    s7 = slot(7, "radarr")
+    check(s7["status"] == "missing" and "available" in s7["detail"], "dub found while waiting → flagged, not auto-replaced")
+
+    # ---- max attempts
+    db.x("UPDATE slots SET attempts=3 WHERE app='radarr' AND slot_id=7")
+    engine.job_try("radarr", 7, True, True)
+    check(slot(7, "radarr")["status"] == "gave_up", "stops after max attempts")
+
+    # ---- pages render
+    for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
+              "/groups", "/filters", "/filters?id=new", "/settings"]:
+        r = c.get(p)
+        check(r.status_code == 200, f"page {p} renders")
+    check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")
+
+    # ---- webhook
+    r = c.post(f"/api/webhook/sonarr?apikey={key}", json={"eventType": "Download", "series": {"id": 1}})
+    check(r.status_code == 200 and engine.queue_size() >= 1, "webhook queues a check")
+
+shutil.rmtree(CFG, ignore_errors=True)
+print("\nALL PASSED" if ok else "\nSOME TESTS FAILED")
+sys.exit(0 if ok else 1)

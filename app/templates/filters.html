@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Filters{% endblock %}
+{% block content %}
+<div class="bar"><h1>Custom filters</h1><div class="right"><a class="btn" href="/filters?id=new">+ New filter</a></div></div>
+<div class="split">
+  <section class="narrow" aria-label="Saved filters" style="display:flex;flex-direction:column;gap:8px">
+    {% for f in flist %}
+    <a href="/filters?id={{ f.id }}" class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:6px;color:var(--text);{% if current and current.id == f.id %}background:var(--acc-bg);border-color:var(--acc-line){% endif %}">
+      <div style="display:flex;gap:8px"><b>{{ f.name }}</b><span style="margin-left:auto;font-size:12px;color:var(--muted)">{{ {'both':'Sonarr + Radarr','sonarr':'Sonarr','radarr':'Radarr'}[f.app] }}</span></div>
+      <span style="font-size:12px;color:var(--muted)">{% for c in f.conds %}{{ fields[c.field].label }} {{ ops[c.op] }} {{ c.value }}{% if not loop.last %} {{ 'AND' if f.match == 'all' else 'OR' }} {% endif %}{% else %}Everything{% endfor %}</span>
+      <span style="font-size:12px;color:#7fe0c3">{{ f.match_count }} items{% if f.auto_monitor %} · auto-monitor{% endif %}{% if f.auto_replace %} · auto-replace{% endif %}</span>
+    </a>
+    {% else %}
+    <div class="card pad" style="color:var(--muted)">No filters yet. Make one like “Anime”: series type is anime, or tag is anime.</div>
+    {% endfor %}
+  </section>
+
+  {% if current %}
+  <section class="card pad wide" id="filter-editor" data-id="{{ current.id or '' }}" aria-label="Edit filter" style="display:flex;flex-direction:column;gap:22px">
+    <div class="grid2">
+      <label class="field">Filter name<input class="input" id="f-name" value="{{ current.name }}" placeholder="Anime"></label>
+      <label class="field">Applies to
+        <select class="input" id="f-app">
+          {% for v, l in [('both','Sonarr + Radarr'),('sonarr','Sonarr only'),('radarr','Radarr only')] %}<option value="{{ v }}" {{ 'selected' if current.app == v }}>{{ l }}</option>{% endfor %}
+        </select></label>
+    </div>
+    <div>
+      <div class="bar" style="margin-bottom:12px"><b>Match</b>
+        <div class="seg" role="group" aria-label="Match mode">
+          <button type="button" data-match="all" class="{{ 'on' if current.match == 'all' }}">All conditions</button>
+          <button type="button" data-match="any" class="{{ 'on' if current.match != 'all' }}">Any condition</button>
+        </div>
+      </div>
+      <div id="conds"></div>
+      <button type="button" class="btn sm" id="add-cond" style="border-style:dashed">+ Add condition</button>
+    </div>
+    <div style="border-top:1px solid var(--line);padding-top:12px">
+      <b>When something matches</b>
+      {% for id, title, desc, on in [
+        ('f-monitor-now','Monitor everything that matches now','Turns the language check on for current matches when you save.', not current.id),
+        ('f-auto-monitor','Auto-monitor new matches','Shows or movies added to Sonarr/Radarr later are picked up automatically.', current.auto_monitor),
+        ('f-auto-replace','Replace automatically','When English is missing, search and replace without waiting for you to click Try again. Also grabs dubs as soon as they show up.', current.auto_replace),
+        ('f-scan','Scan right after saving','Checks the matches now instead of waiting for the schedule.', current.scan_on_save),
+        ('f-whisper','Use Whisper on untagged tracks','Listens to clips when an audio track has no language tag.', current.whisper),
+        ('f-pinned','Show as a sidebar shortcut','Pins this filter under Series and Movies.', current.pinned)] %}
+      <label class="row" for="{{ id }}">
+        <span class="toggle"><input type="checkbox" id="{{ id }}" {{ 'checked' if on }}><span></span></span>
+        <span class="t"><span>{{ title }}</span><small>{{ desc }}</small></span>
+      </label>
+      {% endfor %}
+    </div>
+    <div class="bar" style="border-top:1px solid var(--line);padding-top:18px">
+      <span id="f-preview" style="font-size:13px;color:#9fb3ad"></span>
+      <div class="right">
+        {% if current.id %}<button type="button" class="btn danger" id="f-delete">Delete</button>{% endif %}
+        <button type="button" class="btn pri" id="f-save">Save filter</button>
+      </div>
+    </div>
+  </section>
+  <template id="cond-template">
+    <div class="cond">
+      <select class="input c-field" aria-label="Field">{% for k, f in fields.items() %}<option value="{{ k }}">{{ f.label }}{% if f.apps|length == 1 %} ({{ f.apps[0]|capitalize }}){% endif %}</option>{% endfor %}</select>
+      <select class="input c-op" aria-label="Operator">{% for k, l in ops.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select>
+      <div class="c-value"></div>
+      <button type="button" class="btn c-del" aria-label="Remove condition" style="justify-content:center">×</button>
+    </div>
+  </template>
+  <script type="application/json" id="cond-data">{{ (current.conditions|jload)|tojson }}</script>
+  <script type="application/json" id="field-data">{{ {"options": dict(options, series_type=fields.series_type.options, status=fields.status.options)}|tojson }}</script>
+  {% endif %}
+</div>
+{% endblock %}

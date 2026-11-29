@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+<div class="bar"><h1>Activity</h1>
+  <div class="right">
+    <select class="input btn" name="kind" data-nav-select aria-label="Show" style="width:auto">
+      <option value="">Everything</option>
+      {% for k, l in [('replacing','Replacements'),('missing','Missing English'),('waiting','Waiting for dub'),('dub_found','Dubs found'),('ok','Passed'),('review','Needs review'),('gave_up','Gave up'),('dry_run','Dry run'),('error','Errors')] %}
+      <option value="{{ k }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}
+    </select>
+  </div>
+</div>
+<div class="card pad">
+  {% for a in rows %}
+  <div class="log"><span class="dot k-{{ a.kind }}"></span>
+    <div style="min-width:0;flex:1">
+      <div style="font-weight:500">{% if a.item_id %}<a href="/item/{{ a.app }}/{{ a.item_id }}" style="color:var(--text)">{{ a.title }}</a>{% else %}{{ a.title }}{% endif %}</div>
+      <div class="sub" style="color:var(--muted);overflow-wrap:anywhere">{{ a.message }}</div>
+    </div>
+    <div class="sub" style="white-space:nowrap" title="{{ a.ts|dt }}">{{ a.ts|ago }}</div>
+  </div>
+  {% else %}<div class="empty">No activity yet.</div>{% endfor %}
+</div>
+{% endblock %}

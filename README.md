@@ -1,0 +1,91 @@
+<p align="center"><img src="unraid/dubbarr.png" width="120" alt="Dubbarr logo"></p>
+
+# Dubbarr
+
+Dubbarr checks the files in Sonarr and Radarr for an **English audio track**. It's built for anime, where releases called "Dual Audio" sometimes turn out to be Japanese + Portuguese.
+
+- **Passes** any file with an English track, no matter how many other languages it has.
+- **Flags** files with no English and notifies you. You keep the file until something better exists.
+- **Try again** (by button, or automatically per filter) checks the indexers for an English release first. Only if one exists does Dubbarr blocklist the bad release, delete the file, re-monitor the episode and grab the English one.
+- **Waits for dubs:** if nothing English exists yet, the episode goes to *Waiting for dub*. Dubbarr checks weekly, then monthly, with no time limit by default, and keeps your current file in the meantime.
+- **Listens to untagged tracks:** when a track has no language tag, Whisper (running locally) listens to a few clips to decide. If it isn't sure, the file goes to *Needs review* and nothing is deleted.
+
+## How a replacement works
+
+1. Sonarr imports a file, sends Dubbarr a webhook, and Dubbarr checks it within seconds. A scheduled scan catches anything the webhook missed.
+2. Dubbarr reads `audioLanguages` from Sonarr/Radarr's API, which needs no disk access. Before failing a file, it confirms with `ffprobe` if the media folder is mounted.
+3. **No English → Missing English.** You get a notification.
+4. **Try again:** Dubbarr runs Sonarr's interactive search and looks for releases named *ENG / English / Dub / Dual Audio / Multi*. It skips releases that are blocklisted, below your profile's minimum score, or have already failed.
+   - **Found one:** delete the file → re-monitor (undoes Sonarr's *Unmonitor Deleted Episodes*) → grab the English release → mark the old grab failed, which blocklists it. Grabbing before marking failed means Sonarr's own *Redownload Failed* search sees the queue and doesn't grab something else.
+   - **Found nothing:** *Waiting for dub*. Nothing is deleted.
+5. The new file gets checked on import. If it's still not English, the loop repeats, up to *Max tries* (3 by default), then it stops and tells you.
+6. **Season packs:** if several failed episodes came from the same download, they're handled together and a season pack is preferred.
+
+## Install
+
+### Unraid
+
+1. Docker → Add Container → Template: paste the URL of [`unraid/dubbarr.xml`](unraid/dubbarr.xml) (or fill in the fields from it).
+2. Map `/config` to appdata and your media share **read-only**.
+3. Open `http://SERVER:9789` and create your login.
+
+### Docker Compose
+
+See [`docker-compose.yml`](docker-compose.yml). It runs read-only, drops all capabilities except the three needed to switch to `PUID/PGID`, and sets `no-new-privileges`.
+
+> **Private repo note:** while this repo and its package are private, Unraid can't pull `ghcr.io/jetring1992/dubbarr` without logging in. Either make the package public (GitHub → Packages → dubbarr → Package settings → Change visibility), or build on the server: `docker build -t dubbarr .`, then use `dubbarr` as the repository.
+
+## First-time setup
+
+1. **Settings → Sonarr / Radarr:** add the URL and API key, then click *Test connection*.
+2. **Webhooks:** in Sonarr *and* Radarr go to Settings → Connect → + → Webhook. Paste the URL shown on Dubbarr's Settings page and tick *On Import*, *On Upgrade* and *On Series/Movie Added*.
+3. **Filters → New filter**, for example **Anime**: *Series type is anime* OR *Tag is anime*. Turn on *Monitor everything that matches now* and *Auto-monitor new matches*. Turn on *Replace automatically* if you don't want to click Try again yourself.
+4. Leave **Dry run** on for the first scan. The Activity page shows exactly what Dubbarr *would* do. When it looks right, turn dry run off.
+5. **Recommended in Sonarr/Radarr:** turn on Settings → Media Management → **Recycle Bin**, so anything Dubbarr deletes can be recovered.
+
+### Keep bad files off your hard drives (Unraid)
+
+If your media share writes straight to the array, every import, good or bad, is written to the HDDs. Set the media share to **Primary storage: Cache → Secondary: Array** (mover action Cache → Array) and set a **Minimum free space** on the cache pool. New imports then land on the SSD, Dubbarr checks them within seconds via the webhook, and bad files are deleted before mover ever writes them to the array. Paths stay `/mnt/user/...`, so Sonarr and Plex don't notice. The *Mover Tuning* plugin can also hold files on the cache for a few days.
+
+## Settings worth knowing
+
+| Setting | Default | What it does |
+|---|---|---|
+| Dry run | on | Log only, change nothing |
+| Max replacements per hour | 5 | Keeps a first big scan from hammering your indexers |
+| Max tries | 3 | Replacements per episode before giving up |
+| Replacement timeout | 48 h | If the grabbed release never imports, it's marked ready for the next try |
+| Waiting: weekly for | 8 weeks | Then monthly. *Stop after* = 0 means never stop |
+| Whisper | on, `base` | Confidence 0.70, 3 clips per untagged track |
+| Path mappings | — | `/path/in/sonarr=/path/in/dubbarr`, only needed if the paths differ |
+| Notifications | — | Any [Apprise URL](https://github.com/caronc/apprise/wiki): Discord, Pushover, ntfy, Telegram, email… |
+| Plex | — | Optional: refresh the folder in Plex right after a bad file is removed |
+
+## Security
+
+- **Login like Sonarr/Radarr:** Forms, Basic or External (reverse proxy), with authentication required everywhere or off for local addresses. A login must be created on first start.
+- Passwords are hashed with scrypt, logins are rate-limited (5 failures in 5 minutes), sessions are signed HttpOnly cookies, and every action is CSRF-protected.
+- **API key** for webhooks and scripts (`X-Api-Key` header or `?apikey=`). A webhook only uses the series/movie ID from the payload; everything else is looked up fresh from Sonarr/Radarr.
+- Sonarr/Radarr/Plex keys are masked in the UI and never logged. They can come from env vars or Docker secrets (`SONARR_API_KEY_FILE=/run/secrets/...`).
+- The container runs as `PUID:PGID` with a read-only filesystem, media mounted read-only, and no outbound internet needed (the Whisper model is built into the image).
+- Deletes only happen through Sonarr/Radarr's API, never directly on disk.
+- Don't expose port 9789 to the internet. Behind a reverse proxy, use *Authentication required: Enabled*, because every proxied request looks local.
+
+## Pages
+
+- **Series / Movies:** monitor toggles, status, the audio found, and bulk Monitor/Unmonitor/Scan.
+- **Needs English / Waiting for dub / Replacing / Needs review:** work queues with bulk Try again, Mark OK, Stop and Reset.
+- **Item page:** every file's audio tracks, the result, the release name and per-file actions, plus that show's activity.
+- **Release groups:** which groups' "Dual Audio" releases keep missing English. Good candidates for a negative custom-format score.
+- **Filters:** Sonarr-style custom filters (tag, series type, genre, root folder, quality profile, original language, network, year, title, status) with All/Any matching.
+- **Activity:** everything Dubbarr did or would have done.
+
+## Development
+
+```bash
+pip install -r requirements.txt
+python -m tests.smoke_test          # end-to-end test against a fake Sonarr/Radarr
+DUBBARR_CONFIG=./config uvicorn app.main:app --reload --port 9789
+```
+
+Python 3.12 + FastAPI + SQLite. Background work runs on a single worker thread, so actions never race each other.

@@ -1,0 +1,33 @@
+services:
+  dubbarr:
+    image: ghcr.io/jetring1992/dubbarr:latest
+    # build: .            # or build it yourself from this repo
+    container_name: dubbarr
+    restart: unless-stopped
+    ports:
+      - "9789:9789"       # keep this on your LAN / VPN only
+    environment:
+      - TZ=America/New_York
+      - PUID=99           # Unraid default: nobody
+      - PGID=100          # Unraid default: users
+      # Optional: set secrets here instead of in the web UI (or use *_FILE for Docker secrets)
+      # - SONARR_URL=http://sonarr:8989
+      # - SONARR_API_KEY=xxxxxxxx
+      # - RADARR_URL=http://radarr:7878
+      # - RADARR_API_KEY=xxxxxxxx
+    volumes:
+      - /mnt/user/appdata/dubbarr:/config
+      # Read-only media, mounted at the SAME path Sonarr/Radarr use (so no path mappings are needed).
+      # Only used by ffprobe/Whisper for untagged audio tracks.
+      - /mnt/user/Media:/media:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:          # only needed to chown /config and drop to PUID/PGID at start
+      - CHOWN
+      - SETUID
+      - SETGID

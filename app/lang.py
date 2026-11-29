@@ -1,0 +1,235 @@
+"""Work out whether a file has English audio.
+
+Order of evidence:
+  1. Sonarr/Radarr's mediaInfo.audioLanguages (no disk access).
+  2. ffprobe on the file, when the media folder is mounted, before any file is failed.
+  3. Whisper language detection on audio tracks that have no language tag.
+"""
+import json
+import logging
+import os
+import subprocess
+import tempfile
+import threading
+
+from . import settings
+
+log = logging.getLogger("dubbarr.lang")
+
+ENGLISH = {"eng", "en", "english", "en-us", "en-gb"}
+UNKNOWN = {"", "und", "unknown", "undetermined", "zxx", "mis", "?"}
+
+NAMES = {
+    "jpn": "JPN", "ja": "JPN", "japanese": "JPN",
+    "eng": "ENG", "en": "ENG", "english": "ENG",
+    "por": "POR", "pt": "POR", "portuguese": "POR", "pt-br": "POR", "portuguese (brazil)": "POR",
+    "spa": "SPA", "es": "SPA", "spanish": "SPA", "spanish (latino)": "SPA",
+    "fre": "FRE", "fra": "FRE", "fr": "FRE", "french": "FRE",
+    "ger": "GER", "deu": "GER", "de": "GER", "german": "GER",
+    "ita": "ITA", "it": "ITA", "italian": "ITA",
+    "kor": "KOR", "ko": "KOR", "korean": "KOR",
+    "chi": "CHI", "zho": "CHI", "zh": "CHI", "chinese": "CHI", "mandarin": "CHI", "cantonese": "CHI",
+    "rus": "RUS", "ru": "RUS", "russian": "RUS",
+    "ara": "ARA", "ar": "ARA", "arabic": "ARA",
+    "hin": "HIN", "hi": "HIN", "hindi": "HIN",
+}
+
+
+def classify(code):
+    c = (code or "").strip().lower()
+    if c in ENGLISH:
+        return "eng"
+    if c in UNKNOWN:
+        return "unknown"
+    return "other"
+
+
+def label(code):
+    c = (code or "").strip().lower()
+    if c in UNKNOWN:
+        return "UND"
+    return NAMES.get(c, c[:3].upper() or "UND")
+
+
+def parse_api_languages(raw):
+    """'Japanese/English' or 'jpn/eng' or 'jpn, eng' -> list of codes."""
+    if not raw:
+        return []
+    for sep in ("|", ",", ";", " / "):
+        raw = raw.replace(sep, "/")
+    return [p.strip() for p in raw.split("/") if p.strip()]
+
+
+def tracks_from_codes(codes):
+    return [{"label": label(c), "kind": classify(c)} for c in codes]
+
+
+def summarize(tracks):
+    return " · ".join(t["label"] for t in tracks) if tracks else "—"
+
+
+# ---------------------------------------------------------------- ffprobe
+
+def probe(path):
+    """Return audio streams as [{'index': n, 'lang': 'jpn', 'title': '...'}] or None."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a",
+             "-show_entries", "stream=index:stream_tags=language,title",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=60, check=False)
+        data = json.loads(out.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        log.warning("ffprobe failed for %s: %s", path, e)
+        return None
+    streams = []
+    for i, s in enumerate(data.get("streams", [])):
+        tags = s.get("tags") or {}
+        lang = tags.get("language") or tags.get("LANGUAGE") or ""
+        title = tags.get("title") or tags.get("TITLE") or ""
+        # some groups leave language empty but say it in the title ("English 5.1")
+        if classify(lang) == "unknown" and title:
+            for word in title.lower().replace("-", " ").split():
+                if word in NAMES:
+                    lang = word
+                    break
+        streams.append({"index": i, "lang": lang, "title": title})
+    return streams
+
+
+def duration(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                              "-of", "default=nw=1:nk=1", path],
+                             capture_output=True, text=True, timeout=60, check=False)
+        return float(out.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return 0.0
+
+
+# ---------------------------------------------------------------- whisper
+
+_model = None
+_model_lock = threading.Lock()
+MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "/opt/whisper")
+
+
+def _load_model():
+    global _model
+    with _model_lock:
+        if _model is None:
+            from faster_whisper import WhisperModel  # heavy import, only when needed
+            name = settings.get("whisper_model") or "base"
+            try:  # the image ships the model, so normally no network is needed
+                _model = WhisperModel(name, device="cpu", compute_type="int8",
+                                      download_root=MODEL_DIR, local_files_only=True)
+            except Exception:  # noqa: BLE001 - a different model size was picked: fetch it once
+                _model = WhisperModel(name, device="cpu", compute_type="int8", download_root=MODEL_DIR)
+        return _model
+
+
+def whisper_available():
+    try:
+        import faster_whisper  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def whisper_detect(path, audio_index):
+    """Listen to a few 30s clips of one audio track.
+
+    Returns (lang_code, confidence, votes) or (None, 0, []) if it can't tell.
+    """
+    total = duration(path)
+    if total <= 0:
+        return None, 0.0, []
+    n = max(1, int(settings.get("whisper_clips") or 3))
+    # skip the first ~10% (openings/cold opens) and the end credits
+    points = [total * (0.15 + 0.7 * (i + 0.5) / n) for i in range(n)]
+    model = _load_model()
+    votes = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for k, start in enumerate(points):
+            wav = os.path.join(tmp, f"clip{k}.wav")
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.1f}", "-t", "30",
+                     "-i", path, "-map", f"0:a:{audio_index}", "-ac", "1", "-ar", "16000", "-y", wav],
+                    timeout=120, check=True, capture_output=True)
+                _, info = model.transcribe(wav, language=None, beam_size=1, vad_filter=True)
+                votes.append((info.language, float(info.language_probability)))
+            except Exception as e:  # noqa: BLE001 - a broken clip shouldn't kill the scan
+                log.warning("whisper clip failed (%s @%.0fs): %s", path, start, e)
+    if not votes:
+        return None, 0.0, []
+    tally = {}
+    for lang, p in votes:
+        tally.setdefault(lang, []).append(p)
+    best = max(tally, key=lambda k: (len(tally[k]), sum(tally[k])))
+    agree = len(tally[best]) / len(votes)
+    conf = sum(tally[best]) / len(votes)  # disagreeing clips pull confidence down
+    return best, conf * (1.0 if agree > 0.5 else 0.5), votes
+
+
+# ---------------------------------------------------------------- verdict
+
+def evaluate(langs_raw, path=None, use_whisper=True, probe_always=False):
+    """Decide a file's status.
+
+    Returns dict(status, detail, tracks) where status is:
+      ok      - an English track is present
+      missing - every track has a language and none is English
+      review  - can't tell (untagged tracks and Whisper unavailable/unsure)
+    """
+    codes = parse_api_languages(langs_raw)
+    tracks = tracks_from_codes(codes)
+    if any(t["kind"] == "eng" for t in tracks) and not probe_always:
+        return {"status": "ok", "detail": "English track found", "tracks": tracks}
+
+    local = settings.map_path(path) if path else None
+    streams = probe(local) if local else None
+    if streams is not None:
+        tracks = [{"label": label(s["lang"]), "kind": classify(s["lang"]), "index": s["index"]}
+                  for s in streams]
+        if not tracks:
+            return {"status": "review", "detail": "No audio tracks found in file", "tracks": []}
+
+    if any(t["kind"] == "eng" for t in tracks):
+        return {"status": "ok", "detail": "English track found", "tracks": tracks}
+
+    unknown = [t for t in tracks if t["kind"] == "unknown"]
+    if not tracks:
+        return {"status": "review", "detail": "Sonarr/Radarr reported no audio languages", "tracks": []}
+    if not unknown:
+        return {"status": "missing", "detail": f"No English audio ({summarize(tracks)})", "tracks": tracks}
+
+    # untagged tracks: only Whisper can settle it
+    if streams is None:
+        return {"status": "review",
+                "detail": "Untagged audio track, and the file isn't reachable for Whisper (check path mappings)",
+                "tracks": tracks}
+    if not (use_whisper and settings.get("whisper_enabled") and whisper_available()):
+        return {"status": "review", "detail": "Untagged audio track (Whisper is off)", "tracks": tracks}
+
+    threshold = float(settings.get("whisper_threshold") or 0.7)
+    unsure = False
+    for t in unknown:
+        lang, conf, _ = whisper_detect(local, t["index"])
+        if lang is None:
+            unsure = True
+            continue
+        t["whisper"] = {"lang": lang, "conf": round(conf, 2)}
+        if conf >= threshold:
+            t["kind"] = "whisper_eng" if lang == "en" else "whisper_other"
+            t["label"] = f"UND → {label(lang)}"
+            if lang == "en":
+                return {"status": "ok", "detail": f"Whisper: English ({conf:.0%})", "tracks": tracks}
+        else:
+            unsure = True
+            t["label"] = f"UND → {label(lang)}?"
+    if unsure:
+        return {"status": "review", "detail": "Whisper wasn't confident about an untagged track", "tracks": tracks}
+    return {"status": "missing", "detail": f"No English audio ({summarize(tracks)})", "tracks": tracks}

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Release groups{% endblock %}
+{% block content %}
+<div class="bar"><h1>Release groups</h1></div>
+<p style="margin:0;color:var(--muted);font-size:13px">How often each group's files had English audio. <b>Mislabeled</b> counts releases whose name promised English, Dual Audio or Multi but had no English track. Repeat offenders are good candidates for a negative score in your Sonarr/Radarr custom formats (Settings → Profiles → Release Group).</p>
+<div class="card tablewrap">
+  {% if rows %}
+  <table>
+    <thead><tr><th>Group</th><th>Passed</th><th>No English</th><th>Mislabeled</th><th>Fail rate</th><th>Last release</th></tr></thead>
+    <tbody>
+    {% for g in rows %}
+      <tr>
+        <td style="font-weight:600">{{ g.name }}</td>
+        <td style="color:#7fe0c3">{{ g.passed }}</td>
+        <td style="color:#f5b06a">{{ g.failed }}</td>
+        <td>{% if g.claimed_failed %}<span class="badge b-miss">{{ g.claimed_failed }}</span>{% else %}0{% endif %}</td>
+        <td>{{ ((g.rate or 0) * 100)|round|int }}%</td>
+        <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{{ g.last_release or '' }}<div class="sub">{{ g.last_seen|ago }}</div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<div class="empty">Stats build up as files get checked.</div>{% endif %}
+</div>
+{% endblock %}

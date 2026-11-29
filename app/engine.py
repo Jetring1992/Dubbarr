@@ -1,0 +1,547 @@
+"""The work: sync libraries, check files, replace releases without English, wait for dubs.
+
+Everything runs on one background worker thread so Sonarr/Radarr never get
+hammered and actions never race each other.
+"""
+import collections
+import json
+import logging
+import queue
+import re
+import threading
+import time
+
+from . import arr, db, filters, lang, notify, plex, settings
+
+log = logging.getLogger("dubbarr.engine")
+
+DAY = 86400
+BAD = ("missing", "review", "waiting", "replacing", "gave_up")
+PRIORITY = ["replacing", "missing", "review", "waiting", "gave_up", "ok", "unscanned"]
+ACCEPTABLE_REJECTIONS = ("existing file", "not an upgrade", "meets cutoff", "already meets",
+                         "equal or higher", "is not an upgrade")
+
+
+def now():
+    return time.time()
+
+
+# ------------------------------------------------------------------ helpers
+
+def _meta(app, raw, tags, profiles):
+    m = {
+        "tag": [tags.get(t, str(t)) for t in raw.get("tags", [])],
+        "genre": raw.get("genres", []),
+        "root_folder": (raw.get("rootFolderPath") or "").rstrip("/"),
+        "quality_profile": profiles.get(raw.get("qualityProfileId"), ""),
+        "original_language": (raw.get("originalLanguage") or {}).get("name", ""),
+        "path": raw.get("path", ""),
+        "arr_monitored": raw.get("monitored", False),
+        "slug": raw.get("titleSlug", ""),
+    }
+    if app == "sonarr":
+        m["series_type"] = raw.get("seriesType", "")
+        m["network"] = raw.get("network", "")
+        st = raw.get("statistics") or {}
+        m["seasons"] = len([s for s in raw.get("seasons", []) if s.get("seasonNumber", 0) > 0])
+        m["episode_files"] = st.get("episodeFileCount", 0)
+        m["episodes"] = st.get("episodeCount", 0)
+    else:
+        m["network"] = raw.get("studio", "")
+        m["has_file"] = raw.get("hasFile", False)
+    return m
+
+
+def _rejections(r):
+    out = []
+    for x in r.get("rejections") or []:
+        out.append((x.get("reason") if isinstance(x, dict) else str(x)) or "")
+    return out
+
+
+def _rejection_ok(text):
+    t = text.lower()
+    return any(p in t for p in ACCEPTABLE_REJECTIONS)
+
+
+def _ep_label(eps):
+    eps = sorted(eps, key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))
+    if not eps:
+        return ""
+    first = eps[0]
+    s = f"S{first.get('seasonNumber', 0):02d}E{first.get('episodeNumber', 0):02d}"
+    if len(eps) > 1:
+        s += f"-E{eps[-1].get('episodeNumber', 0):02d}"
+    return s
+
+
+def item_title(app, item_id):
+    row = db.q1("SELECT title FROM items WHERE app=? AND item_id=?", (app, item_id))
+    return row["title"] if row else f"{app} #{item_id}"
+
+
+class Engine:
+    def __init__(self):
+        self.jobs = queue.Queue()
+        self.pending = set()
+        self.pending_lock = threading.Lock()
+        self.actions = collections.deque()
+        self.current = None
+        self.started = False
+        self.last_full_scan = 0
+        self.next_full_scan = 0
+
+    # ------------------------------------------------------------- queue
+    def start(self):
+        if self.started:
+            return
+        self.started = True
+        threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
+        threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
+
+    def enqueue(self, *job):
+        with self.pending_lock:
+            if job in self.pending:
+                return False
+            self.pending.add(job)
+        self.jobs.put(job)
+        return True
+
+    def queue_size(self):
+        return self.jobs.qsize()
+
+    def _worker(self):
+        while True:
+            job = self.jobs.get()
+            with self.pending_lock:
+                self.pending.discard(job)
+            self.current = job
+            try:
+                getattr(self, "job_" + job[0])(*job[1:])
+            except arr.ArrError as e:
+                db.log("error", "Sonarr/Radarr error", str(e))
+                log.warning("%s: %s", job, e)
+            except Exception as e:  # noqa: BLE001 - never let the worker die
+                log.exception("job %s failed", job)
+                db.log("error", "Internal error", f"{job[0]}: {e.__class__.__name__}: {e}")
+            finally:
+                self.current = None
+
+    def _scheduler(self):
+        time.sleep(5)
+        while True:
+            try:
+                interval = max(5, int(settings.get("scan_interval_min") or 60)) * 60
+                if now() >= self.next_full_scan:
+                    self.next_full_scan = now() + interval
+                    self.enqueue("full_scan")
+                self.enqueue("waiting_checks")
+                if settings.get("digest_enabled") and now() - float(settings.get("last_digest") or 0) > 30 * DAY:
+                    self.enqueue("digest")
+                if now() - float(settings.get("last_backup") or 0) > DAY:
+                    db.backup()
+                    settings.set("last_backup", now())
+            except Exception:  # noqa: BLE001
+                log.exception("scheduler tick failed")
+            time.sleep(60)
+
+    # ------------------------------------------------------------- budget
+    def _budget_ok(self):
+        cap = int(settings.get("max_actions_per_hour") or 5)
+        while self.actions and self.actions[0] < now() - 3600:
+            self.actions.popleft()
+        return len(self.actions) < cap
+
+    def _spend(self):
+        self.actions.append(now())
+
+    # ------------------------------------------------------------- jobs
+    def job_full_scan(self):
+        self.last_full_scan = now()
+        for app in arr.configured_apps():
+            self.job_sync(app)
+            for it in db.q("SELECT item_id FROM items WHERE app=? AND monitored=1", (app,)):
+                self.job_scan_item(app, it["item_id"])
+
+    def job_sync(self, app):
+        """Pull the library from Sonarr/Radarr and apply auto-monitor filters to new items."""
+        c = arr.client(app)
+        if not c.configured:
+            return
+        raw_items = c.items()
+        tags, profiles = c.tags(), c.quality_profiles()
+        flist = filters.all_filters()
+        seen = set()
+        for raw in raw_items:
+            iid = raw["id"]
+            seen.add(iid)
+            meta = _meta(app, raw, tags, profiles)
+            existing = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, iid))
+            title = raw.get("title", "")
+            if existing:
+                db.x("UPDATE items SET title=?, sort_title=?, year=?, meta=? WHERE app=? AND item_id=?",
+                     (title, raw.get("sortTitle") or title.lower(), raw.get("year"), json.dumps(meta), app, iid))
+            else:
+                db.x("INSERT INTO items (app, item_id, title, sort_title, year, meta, first_seen) VALUES (?,?,?,?,?,?,?)",
+                     (app, iid, title, raw.get("sortTitle") or title.lower(), raw.get("year"), json.dumps(meta), now()))
+            item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, iid))
+            # auto-monitor: only items the user hasn't set by hand
+            if item["monitor_source"] != "manual" and not item["monitored"]:
+                if any(f["auto_monitor"] and filters.matches(item, f) for f in flist):
+                    db.x("UPDATE items SET monitored=1, monitor_source='filter' WHERE app=? AND item_id=?", (app, iid))
+                    self.enqueue("scan_item", app, iid, False)
+        if raw_items or not seen:
+            gone = [r["item_id"] for r in db.q("SELECT item_id FROM items WHERE app=?", (app,)) if r["item_id"] not in seen]
+            for iid in gone:
+                db.x("DELETE FROM items WHERE app=? AND item_id=?", (app, iid))
+                db.x("DELETE FROM slots WHERE app=? AND item_id=?", (app, iid))
+
+    def job_sync_item(self, app, item_id):
+        """Webhook path: refresh one item, then scan it if monitored."""
+        known = db.q1("SELECT 1 FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not known:
+            self.job_sync(app)
+        item = db.q1("SELECT monitored FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if item and item["monitored"]:
+            self.job_scan_item(app, item_id)
+
+    def job_scan_item(self, app, item_id, force=False):
+        c = arr.client(app)
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not item:
+            return
+        flags = filters.item_flags(item)
+        files = c.files(item_id)
+        current = {}
+        if app == "sonarr":
+            eps = c.episodes(item_id)
+            by_file = collections.defaultdict(list)
+            for e in eps:
+                if e.get("episodeFileId"):
+                    by_file[e["episodeFileId"]].append(e)
+            for f in files:
+                feps = by_file.get(f["id"], [])
+                if not feps:
+                    continue
+                current[min(e["id"] for e in feps)] = (f, feps)
+        else:
+            for f in files[:1]:
+                current[item_id] = (f, [])
+
+        for slot_id, (f, feps) in current.items():
+            self._check_file(app, item, slot_id, f, feps, flags, force)
+
+        # slots whose file is gone
+        for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=?", (app, item_id)):
+            if s["slot_id"] in current:
+                continue
+            if s["status"] == "replacing":
+                timeout = float(settings.get("replace_timeout_hours") or 48) * 3600
+                if now() - (s["replacing_since"] or now()) > timeout:
+                    self._set(s, status="missing", detail="Replacement never arrived; ready to try the next release")
+                    db.log("warn", f"{item['title']} {s['label']}: replacement didn't arrive",
+                           "No new file after the timeout.", app, item_id, s["slot_id"])
+            elif s["status"] in ("waiting", "gave_up"):
+                continue
+            else:
+                db.x("DELETE FROM slots WHERE app=? AND slot_id=?", (app, s["slot_id"]))
+
+        self._refresh_item(app, item_id)
+
+        if flags["auto_replace"]:
+            for s in db.q("SELECT slot_id FROM slots WHERE app=? AND item_id=? AND status='missing'", (app, item_id)):
+                self.job_try(app, s["slot_id"], True, False)
+
+    def _check_file(self, app, item, slot_id, f, feps, flags, force):
+        prev = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        langs = (f.get("mediaInfo") or {}).get("audioLanguages") or ""
+        new_file = not prev or prev["file_id"] != f["id"]
+        if prev and not new_file and not force and prev["status"] != "unscanned":
+            db.x("UPDATE slots SET last_scan=? WHERE app=? AND slot_id=?", (now(), app, slot_id))
+            return
+        result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"])
+        status, detail = result["status"], result["detail"]
+        label = _ep_label(feps) if app == "sonarr" else "Movie"
+        release = f.get("sceneName") or f.get("relativePath") or ""
+        group = f.get("releaseGroup") or ""
+        attempts = prev["attempts"] if prev else 0
+        was = prev["status"] if prev else None
+        title = item["title"]
+
+        # a file the user accepted stays accepted until it changes
+        if prev and not new_file and prev["status"] == "ok" and (prev["detail"] or "").startswith("Marked OK"):
+            status, detail = "ok", prev["detail"]
+
+        # keep waiting/gave-up state when the same file is re-checked and still lacks English
+        if prev and not new_file and was in ("waiting", "gave_up") and status == "missing":
+            status, detail = was, prev["detail"]
+
+        row = dict(app=app, slot_id=slot_id, item_id=item["item_id"], label=label,
+                   season=(feps[0].get("seasonNumber") if feps else None),
+                   episode_ids=json.dumps([e["id"] for e in feps] or [item["item_id"]]),
+                   file_id=f["id"], path=f.get("path", ""), release=release, release_group=group,
+                   langs_raw=langs, tracks=json.dumps(result["tracks"]), status=status, detail=detail,
+                   attempts=attempts, waiting_since=prev["waiting_since"] if prev and status == "waiting" else None,
+                   next_check=prev["next_check"] if prev and status == "waiting" else None,
+                   replacing_since=None, last_scan=now(), updated_at=now())
+        cols = ",".join(row)
+        db.x(f"INSERT OR REPLACE INTO slots ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+
+        if new_file and group:
+            self._group_stat(group, release, status)
+
+        name = f"{title} {label}".strip()
+        if status == "ok" and was == "replacing":
+            db.log("ok", f"{name}: English found", detail, app, item["item_id"], slot_id)
+            notify.send("replaced", f"{name} replaced", f"New release has English audio. {detail}.")
+        elif status == "ok" and new_file:
+            db.log("ok", f"{name} passed", detail, app, item["item_id"], slot_id)
+        elif status == "missing" and was != "missing":
+            db.log("missing", f"{name}: no English audio", f"{detail}. Release: {release}", app, item["item_id"], slot_id)
+            notify.send("missing", f"No English in {name}", f"{detail}\nRelease: {release}")
+        elif status == "review" and was != "review":
+            db.log("review", f"{name} needs review", detail, app, item["item_id"], slot_id)
+            notify.send("review", f"{name} needs a look", detail)
+
+    def _group_stat(self, group, release, status):
+        if status not in ("ok", "missing"):
+            return
+        claimed = bool(re.search(settings.get("english_regex"), release or ""))
+        db.x("INSERT INTO groups (name, last_seen, last_release) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET "
+             "last_seen=excluded.last_seen, last_release=excluded.last_release", (group, now(), release))
+        if status == "ok":
+            db.x("UPDATE groups SET passed=passed+1 WHERE name=?", (group,))
+        else:
+            db.x("UPDATE groups SET failed=failed+1, claimed_failed=claimed_failed+? WHERE name=?",
+                 (1 if claimed else 0, group))
+
+    def _set(self, slot, **kw):
+        kw["updated_at"] = now()
+        sets = ",".join(f"{k}=?" for k in kw)
+        db.x(f"UPDATE slots SET {sets} WHERE app=? AND slot_id=?", (*kw.values(), slot["app"], slot["slot_id"]))
+        self._refresh_item(slot["app"], slot["item_id"])
+
+    def _refresh_item(self, app, item_id):
+        slots = db.q("SELECT status, tracks FROM slots WHERE app=? AND item_id=?", (app, item_id))
+        statuses = {s["status"] for s in slots}
+        status = next((p for p in PRIORITY if p in statuses), "unscanned")
+        labels = []
+        for s in slots:
+            for t in db.jload(s["tracks"], []) or []:
+                lab = t["label"].split(" → ")[-1].rstrip("?")
+                if lab not in labels:
+                    labels.append(lab)
+        db.x("UPDATE items SET status=?, file_count=?, audio_summary=?, last_scan=? WHERE app=? AND item_id=?",
+             (status, len(slots), " · ".join(labels[:5]), now(), app, item_id))
+
+    # ------------------------------------------------------------- replacing
+    def _find_grab(self, app, history, slot):
+        """The 'grabbed' history record that produced this slot's current file."""
+        eps = set(db.jload(slot["episode_ids"], []) or [])
+        key = "episodeId" if app == "sonarr" else "movieId"
+        mine = [h for h in history if h.get(key) in eps] if app == "sonarr" else history
+        download_id = None
+        for h in mine:
+            if h.get("eventType") in ("downloadFolderImported", "downloadImported"):
+                data = h.get("data") or {}
+                if slot["path"] and data.get("importedPath") == slot["path"]:
+                    download_id = h.get("downloadId")
+                    break
+        grabs = [h for h in mine if h.get("eventType") == "grabbed"]
+        if download_id:
+            for h in grabs:
+                if h.get("downloadId") == download_id:
+                    return h
+        for h in grabs:  # fall back to the release name
+            if slot["release"] and h.get("sourceTitle") == slot["release"]:
+                return h
+        return None
+
+    def _candidates(self, app, c, slot, group_slots):
+        rx = re.compile(settings.get("english_regex"))
+        explicit = re.compile(settings.get("explicit_english_regex"))
+        blocked = {r["release"] for r in db.q("SELECT release FROM local_blocklist WHERE app=?", (app,))}
+        blocked |= {s["release"] for s in group_slots if s["release"]}
+        if app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
+            releases = c.releases(seriesId=slot["item_id"], seasonNumber=slot["season"])
+        elif app == "sonarr":
+            releases = c.releases(episodeId=(db.jload(slot["episode_ids"], []) or [slot["slot_id"]])[0])
+        else:
+            releases = c.releases(movieId=slot["item_id"])
+        good = []
+        for r in releases:
+            title = r.get("title") or ""
+            if not title or title in blocked or not rx.search(title):
+                continue
+            if r.get("rejected") and not all(_rejection_ok(x) for x in _rejections(r)):
+                continue
+            good.append(r)
+        pack = len(group_slots) > 1
+        good.sort(key=lambda r: (
+            1 if (pack and r.get("fullSeason")) else 0,
+            1 if explicit.search(r.get("title") or "") else 0,
+            r.get("customFormatScore") or 0,
+            r.get("qualityWeight") or 0,
+            r.get("seeders") or 0,
+        ), reverse=True)
+        return good
+
+    def _schedule_wait(self, slot):
+        since = slot["waiting_since"] or now()
+        weekly = int(settings.get("wait_weekly_weeks") or 8) * 7 * DAY
+        step = 7 * DAY if now() - since < weekly else 30 * DAY
+        return since, now() + step
+
+    def job_try(self, app, slot_id, act=True, manual=True):
+        """Look for an English release; replace the file if one exists, otherwise wait for the dub."""
+        slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if not slot:
+            return
+        allowed = ("missing", "waiting", "review", "gave_up") if manual else ("missing", "waiting")
+        if slot["status"] not in allowed:
+            return
+        # in dry run, don't re-search the indexers for the same slot more than once a day
+        if not manual and (slot["detail"] or "").startswith("Dry run") and now() - (slot["updated_at"] or 0) < DAY:
+            return
+        title = item_title(app, slot["item_id"])
+        name = f"{title} {slot['label'] if app == 'sonarr' else ''}".strip()
+        max_attempts = int(settings.get("max_attempts") or 3)
+        if slot["attempts"] >= max_attempts:
+            if slot["status"] != "gave_up":
+                self._set(slot, status="gave_up", detail=f"Tried {slot['attempts']} releases without English")
+                db.log("gave_up", f"{name}: gave up", f"{slot['attempts']} replacements failed.", app, slot["item_id"], slot_id)
+                notify.send("gave_up", f"Gave up on {name}", f"Tried {slot['attempts']} releases, none had English. Reset it in Dubbarr to try again.")
+            return
+        if act and not self._budget_ok():
+            db.log("info", f"{name}: waiting for the hourly limit", "Max replacements per hour reached; will retry next scan.",
+                   app, slot["item_id"], slot_id)
+            return
+
+        c = arr.client(app)
+        history = c.history(slot["item_id"])
+        grab = self._find_grab(app, history, slot)
+        group = [slot]
+        if app == "sonarr" and grab and grab.get("downloadId"):
+            for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=? AND status IN ('missing','waiting') AND slot_id!=?",
+                          (app, slot["item_id"], slot_id)):
+                g2 = self._find_grab(app, history, s)
+                if g2 and g2.get("downloadId") == grab["downloadId"]:
+                    group.append(s)
+
+        cands = self._candidates(app, c, slot, group)
+        if not cands:
+            for s in group:
+                since, nxt = self._schedule_wait(s)
+                cutoff = int(settings.get("wait_cutoff_months") or 0)
+                if cutoff and now() - since > cutoff * 30 * DAY:
+                    self._set(s, status="gave_up", detail=f"No English release after {cutoff} months")
+                    continue
+                first = s["status"] != "waiting"
+                self._set(s, status="waiting", waiting_since=since, next_check=nxt,
+                          detail="No English release available yet")
+                if first:
+                    db.log("waiting", f"{title} {s['label']}: waiting for dub",
+                           "Checked the indexers; nothing with English yet. Keeping the current file.",
+                           app, s["item_id"], s["slot_id"])
+            if slot["status"] != "waiting":
+                notify.send("waiting", f"Waiting for dub: {name}",
+                            f"No English release yet{' (season pack, ' + str(len(group)) + ' episodes)' if len(group) > 1 else ''}. "
+                            "Dubbarr will keep checking.")
+            return
+
+        best = cands[0]
+        was_waiting = slot["status"] == "waiting"
+        if not act:
+            for s in group:
+                self._set(s, status="missing", detail=f"English release available: {best['title']}")
+            db.log("dub_found", f"{name}: English release found", best["title"], app, slot["item_id"], slot_id)
+            notify.send("dub_found", f"English release found for {name}", f"{best['title']}\nOpen Dubbarr and click Try again.")
+            return
+
+        if settings.get("dry_run"):
+            for s in group:
+                self._set(s, detail=f"Dry run: would replace with {best['title']}")
+            db.log("dry_run", f"Dry run: would replace {name}",
+                   f"Would blocklist “{slot['release']}”, delete {len(group)} file(s), re-monitor and grab “{best['title']}”.",
+                   app, slot["item_id"], slot_id)
+            return
+
+        # 1) delete file(s) while history still links them, 2) re-monitor (undoes unmonitor-on-delete),
+        # 3) grab the English release, 4) mark the old grab failed so it's blocklisted.
+        # Grabbing before step 4 means Sonarr's own "redownload failed" search sees the queue and stands down.
+        ids = set()
+        for s in group:
+            try:
+                if s["file_id"]:
+                    c.delete_file(s["file_id"])
+            except arr.ArrError as e:
+                log.warning("delete failed: %s", e)
+            ids.update(db.jload(s["episode_ids"], []) or [])
+        c.monitor(sorted(ids) or [slot["item_id"]], True)
+        c.grab(best)
+        if grab:
+            try:
+                c.mark_failed(grab["id"])
+            except arr.ArrError as e:
+                log.warning("mark failed: %s", e)
+        self._spend()
+        for s in group:
+            if s["release"]:
+                db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
+                     (app, s["slot_id"], s["release"], now()))
+            self._set(s, status="replacing", attempts=s["attempts"] + 1, replacing_since=now(), file_id=None,
+                      waiting_since=None, next_check=None, detail=f"Grabbed {best['title']}")
+            plex.refresh(s["path"])
+        pack = f" ({len(group)} episodes from one pack)" if len(group) > 1 else ""
+        db.log("replacing", f"Replacing {name}{pack}",
+               f"Blocklisted “{slot['release']}” and grabbed “{best['title']}”. Attempt {slot['attempts'] + 1} of {max_attempts}.",
+               app, slot["item_id"], slot_id)
+        if was_waiting:
+            notify.send("dub_found", f"English dub found for {name}", f"Grabbed {best['title']}")
+
+    def job_waiting_checks(self):
+        due = db.q("SELECT * FROM slots WHERE status='waiting' AND (next_check IS NULL OR next_check<=?) LIMIT 20", (now(),))
+        flist = filters.all_filters()
+        for s in due:
+            item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (s["app"], s["item_id"]))
+            if not item or not item["monitored"]:
+                continue
+            flags = filters.item_flags(item, flist)
+            self.job_try(s["app"], s["slot_id"], flags["auto_replace"], False)
+
+    def job_digest(self):
+        settings.set("last_digest", now())
+        rows = db.q("SELECT s.*, i.title FROM slots s JOIN items i ON i.app=s.app AND i.item_id=s.item_id "
+                    "WHERE s.status IN ('waiting','missing','review') ORDER BY s.waiting_since")
+        if not rows:
+            return
+        counts = collections.Counter(r["status"] for r in rows)
+        oldest = min((r["waiting_since"] for r in rows if r["waiting_since"]), default=None)
+        lines = [f"{counts.get('waiting', 0)} waiting for dub, {counts.get('missing', 0)} missing English, "
+                 f"{counts.get('review', 0)} need review."]
+        if oldest:
+            lines.append(f"Oldest wait: {int((now() - oldest) / DAY)} days.")
+        lines += [f"• {r['title']} {r['label']}: {r['status']}" for r in rows[:15]]
+        notify.send("digest", "Monthly summary", "\n".join(lines))
+
+    # ------------------------------------------------------------- user actions
+    def reset(self, app, slot_id):
+        s = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if s:
+            db.x("UPDATE slots SET attempts=0, status='unscanned', waiting_since=NULL, next_check=NULL WHERE app=? AND slot_id=?",
+                 (app, slot_id))
+            db.x("DELETE FROM local_blocklist WHERE app=? AND slot_id=?", (app, slot_id))
+            self.enqueue("scan_item", app, s["item_id"], True)
+
+    def stop_waiting(self, app, slot_id):
+        s = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if s and s["status"] in ("waiting", "missing", "review"):
+            self._set(s, status="gave_up", next_check=None, detail="You stopped this one")
+
+    def accept(self, app, slot_id):
+        s = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if s:
+            self._set(s, status="ok", next_check=None, detail="Marked OK by you")
+
+
+engine = Engine()

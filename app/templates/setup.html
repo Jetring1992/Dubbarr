@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up · Dubbarr</title><link rel="icon" href="/static/logo.svg"><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<form class="card authbox" method="post" action="/setup">
+  <div class="brand"><img src="/static/logo.svg" alt="" style="width:40px;height:40px"> Dubbarr</div>
+  <p style="margin:0;color:var(--muted)">Create a login first. Like Sonarr and Radarr, Dubbarr won't run open to everyone.</p>
+  {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label class="field">Authentication method
+    <select class="input" name="auth_method"><option value="forms">Forms (login page)</option><option value="basic">Basic (browser popup)</option></select></label>
+  <label class="field">Authentication required
+    <select class="input" name="auth_required"><option value="enabled">Enabled</option><option value="disabled_for_local">Disabled for local addresses</option></select></label>
+  <label class="field">Username<input class="input" name="username" autocomplete="username" required></label>
+  <label class="field">Password<input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required></label>
+  <label class="field">Confirm password<input class="input" type="password" name="password2" autocomplete="new-password" minlength="8" required></label>
+  <button class="btn pri" style="justify-content:center">Save and continue</button>
+</form>
+</body></html>

@@ -1,0 +1,625 @@
+"""Dubbarr web app."""
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+import re
+import time
+from datetime import datetime
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import arr, auth, db, filters, lang, notify, settings
+from .engine import engine
+
+__version__ = "1.0.0"
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+HERE = os.path.dirname(__file__)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    db.conn()
+    settings.ensure_bootstrap()
+    if os.environ.get("DUBBARR_NO_WORKER") != "1":
+        engine.start()
+    yield
+
+
+app = FastAPI(title="Dubbarr", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+
+STATUS = {
+    "ok": ("English ✓", "ok"),
+    "missing": ("Missing English", "miss"),
+    "replacing": ("Replacing", "rep"),
+    "waiting": ("Waiting for dub", "wait"),
+    "review": ("Needs review", "rev"),
+    "gave_up": ("Gave up", "gave"),
+    "unscanned": ("Not scanned", "off"),
+}
+
+
+def ago(ts):
+    if not ts:
+        return "Never"
+    d = time.time() - ts
+    if d < 0:
+        d = -d
+        if d < 3600:
+            return f"in {int(d // 60)} min"
+        if d < 86400:
+            return f"in {int(d // 3600)} h"
+        return f"in {int(d // 86400)} d"
+    if d < 60:
+        return "just now"
+    if d < 3600:
+        return f"{int(d // 60)} min ago"
+    if d < 86400:
+        return f"{int(d // 3600)} h ago"
+    return f"{int(d // 86400)} d ago"
+
+
+templates.env.filters["ago"] = ago
+templates.env.filters["jload"] = lambda s: db.jload(s, []) or []
+templates.env.filters["dt"] = lambda ts: datetime.fromtimestamp(ts).strftime("%b %d, %H:%M") if ts else ""
+templates.env.globals["STATUS"] = STATUS
+templates.env.globals["version"] = __version__
+
+
+# ------------------------------------------------------------------ middleware
+
+PUBLIC = ("/static/", "/api/health", "/login", "/setup", "/favicon.ico")
+
+
+@app.middleware("http")
+async def security(request: Request, call_next):
+    path = request.url.path
+    method = request.method
+    request.state.user = None
+    request.state.csrf = request.cookies.get(auth.CSRF_COOKIE) or auth.new_csrf()
+
+    if path.startswith("/api/webhook/"):
+        if not auth.api_key_ok(request):
+            return JSONResponse({"error": "invalid api key"}, status_code=401)
+    elif path.startswith(PUBLIC):
+        if path == "/setup" and auth.has_user():
+            return RedirectResponse("/login", 303)
+    elif path.startswith("/api/") and auth.api_key_ok(request):
+        request.state.user = "api"
+    else:
+        if settings.get("auth_method") != "external" and not auth.has_user():
+            return RedirectResponse("/setup", 303) if not path.startswith("/api/") else \
+                JSONResponse({"error": "setup required"}, status_code=401)
+        user = auth.browser_user(request)
+        if user is None:
+            if settings.get("auth_method") == "basic":
+                return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Dubbarr"'})
+            if path.startswith("/api/"):
+                return JSONResponse({"error": "login required"}, status_code=401)
+            return RedirectResponse("/login", 303)
+        request.state.user = user
+        if method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/") and not auth.csrf_ok(request):
+            return JSONResponse({"error": "bad csrf token"}, status_code=403)
+
+    response = await call_next(request)
+    if not request.cookies.get(auth.CSRF_COOKIE):
+        response.set_cookie(auth.CSRF_COOKIE, request.state.csrf, samesite="strict", httponly=False,
+                            secure=request.url.scheme == "https", max_age=auth.SESSION_AGE)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
+    return response
+
+
+# ------------------------------------------------------------------ page helpers
+
+def counts():
+    rows = db.q("SELECT status, COUNT(*) n FROM slots GROUP BY status")
+    c = {r["status"]: r["n"] for r in rows}
+    c["series"] = (db.q1("SELECT COUNT(*) n FROM items WHERE app='sonarr'") or {}).get("n", 0)
+    c["movies"] = (db.q1("SELECT COUNT(*) n FROM items WHERE app='radarr'") or {}).get("n", 0)
+    return c
+
+
+def render(request, name, **ctx):
+    cookie = request.state.csrf
+    base = {
+        "request": request,
+        "path": request.url.path,
+        "counts": counts(),
+        "csrf": cookie,
+        "dry_run": settings.get("dry_run"),
+        "apps": {a: arr.client(a).configured for a in ("sonarr", "radarr")},
+        "next_scan": engine.next_full_scan,
+        "busy": engine.current is not None or engine.queue_size() > 0,
+        "pinned": [f for f in filters.all_filters() if f["pinned"]],
+        "user": request.state.user,
+        "auth_method": settings.get("auth_method"),
+    }
+    base.update(ctx)
+    return templates.TemplateResponse(request, name, base)
+
+
+async def body(request):
+    try:
+        data = await request.json()
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def ids_of(data):
+    out = []
+    for v in (data.get("ids") or [])[:5000]:
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def app_of(data):
+    a = data.get("app")
+    return a if a in ("sonarr", "radarr") else None
+
+
+# ------------------------------------------------------------------ auth pages
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup_page(request: Request):
+    return templates.TemplateResponse(request, "setup.html", {"request": request, "error": None,
+                                                              "csrf": request.state.csrf})
+
+
+@app.post("/setup")
+async def setup_post(request: Request):
+    form = await request.form()
+    if not auth.csrf_ok(request, form.get("csrf")):
+        return RedirectResponse("/setup", 303)
+    user, pw, pw2 = (form.get("username") or "").strip(), form.get("password") or "", form.get("password2") or ""
+    method = form.get("auth_method") if form.get("auth_method") in ("forms", "basic") else "forms"
+    required = form.get("auth_required") if form.get("auth_required") in ("enabled", "disabled_for_local") else "enabled"
+    error = None
+    if len(user) < 1 or len(pw) < 8:
+        error = "Pick a username and a password of at least 8 characters."
+    elif pw != pw2:
+        error = "The passwords don't match."
+    if error:
+        return templates.TemplateResponse(request, "setup.html", {"request": request, "error": error,
+                                                                  "csrf": request.state.csrf})
+    auth.create_user(user, pw)
+    settings.set("auth_method", method)
+    settings.set("auth_required", required)
+    resp = RedirectResponse("/settings?welcome=1", 303)
+    resp.set_cookie(auth.SESSION_COOKIE, auth.make_session(user), httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https", max_age=auth.SESSION_AGE)
+    return resp
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    if settings.get("auth_method") != "forms":
+        return RedirectResponse("/", 303)
+    return templates.TemplateResponse(request, "login.html", {"request": request, "error": None,
+                                                              "csrf": request.state.csrf})
+
+
+@app.post("/login")
+async def login_post(request: Request):
+    form = await request.form()
+    ip = request.client.host if request.client else ""
+    ctx = {"request": request, "csrf": request.state.csrf}
+    if not auth.csrf_ok(request, form.get("csrf")):
+        return templates.TemplateResponse(request, "login.html", {**ctx, "error": "Session expired, try again."})
+    if auth.rate_limited(ip):
+        return templates.TemplateResponse(request, "login.html", {**ctx, "error": "Too many attempts. Wait 5 minutes."},
+                                          status_code=429)
+    user = (form.get("username") or "").strip()
+    if not auth.check_credentials(user, form.get("password") or ""):
+        auth.record_failure(ip)
+        return templates.TemplateResponse(request, "login.html", {**ctx, "error": "Wrong username or password."},
+                                          status_code=401)
+    resp = RedirectResponse("/", 303)
+    resp.set_cookie(auth.SESSION_COOKIE, auth.make_session(user), httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https", max_age=auth.SESSION_AGE)
+    return resp
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    form = await request.form()
+    resp = RedirectResponse("/login", 303)
+    if auth.csrf_ok(request, form.get("csrf")):
+        resp.delete_cookie(auth.SESSION_COOKIE)
+    return resp
+
+
+# ------------------------------------------------------------------ pages
+
+@app.get("/")
+def home():
+    return RedirectResponse("/series", 303)
+
+
+def library(request, app_name, page_title):
+    q = (request.query_params.get("q") or "").strip().lower()
+    status = request.query_params.get("status") or ""
+    fid = request.query_params.get("filter")
+    show = request.query_params.get("show") or "all"
+    flt = filters.get(int(fid)) if fid and fid.isdigit() else None
+    items = db.q("SELECT * FROM items WHERE app=? ORDER BY sort_title", (app_name,))
+    if flt:
+        items = [i for i in items if filters.matches(i, flt)]
+    view_total = len(items)
+    if q:
+        items = [i for i in items if q in (i["title"] or "").lower()]
+    if status:
+        items = [i for i in items if i["status"] == status]
+    if show == "monitored":
+        items = [i for i in items if i["monitored"]]
+    elif show == "unmonitored":
+        items = [i for i in items if not i["monitored"]]
+    for i in items:
+        i["m"] = db.jload(i["meta"], {}) or {}
+    mon = [i for i in items if i["monitored"]]
+    stats = {k: sum(1 for i in mon if i["status"] == k) for k in ("ok", "missing", "replacing", "waiting", "review", "gave_up")}
+    stats["monitored"] = len(mon)
+    return render(request, "library.html", app_name=app_name, page_title=page_title, items=items[:2000],
+                  total=view_total, stats=stats, q=q, status=status, show=show, flt=flt,
+                  filter_list=[f for f in filters.all_filters() if f["app"] in ("both", app_name)])
+
+
+@app.get("/series", response_class=HTMLResponse)
+def series(request: Request):
+    return library(request, "sonarr", "Series")
+
+
+@app.get("/movies", response_class=HTMLResponse)
+def movies(request: Request):
+    return library(request, "radarr", "Movies")
+
+
+@app.get("/item/{app_name}/{item_id}", response_class=HTMLResponse)
+def item_page(request: Request, app_name: str, item_id: int):
+    if app_name not in ("sonarr", "radarr"):
+        return RedirectResponse("/", 303)
+    item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app_name, item_id))
+    if not item:
+        return RedirectResponse("/series" if app_name == "sonarr" else "/movies", 303)
+    item["m"] = db.jload(item["meta"], {}) or {}
+    slots = db.q("SELECT * FROM slots WHERE app=? AND item_id=? ORDER BY season, label", (app_name, item_id))
+    seasons = {}
+    for s in slots:
+        seasons.setdefault(s["season"], []).append(s)
+    acts = db.q("SELECT * FROM activity WHERE app=? AND item_id=? ORDER BY id DESC LIMIT 40", (app_name, item_id))
+    flags = filters.item_flags(item)
+    return render(request, "item.html", item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
+                  app_name=app_name)
+
+
+QUEUE_TABS = [("missing", "Needs English"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
+              ("review", "Needs review"), ("gave_up", "Gave up")]
+
+
+@app.get("/queue", response_class=HTMLResponse)
+def queue_page(request: Request):
+    tab = request.query_params.get("tab") or "missing"
+    if tab not in dict(QUEUE_TABS):
+        tab = "missing"
+    order = "s.waiting_since" if tab == "waiting" else "s.updated_at DESC"
+    rows = db.q(f"SELECT s.*, i.title FROM slots s JOIN items i ON i.app=s.app AND i.item_id=s.item_id "
+                f"WHERE s.status=? ORDER BY {order} LIMIT 1000", (tab,))
+    return render(request, "queue.html", rows=rows, tab=tab, tabs=QUEUE_TABS)
+
+
+@app.get("/activity", response_class=HTMLResponse)
+def activity_page(request: Request):
+    kind = request.query_params.get("kind") or ""
+    if kind:
+        rows = db.q("SELECT a.*, i.title AS item_title FROM activity a LEFT JOIN items i ON i.app=a.app AND i.item_id=a.item_id "
+                    "WHERE a.kind=? ORDER BY a.id DESC LIMIT 300", (kind,))
+    else:
+        rows = db.q("SELECT a.*, i.title AS item_title FROM activity a LEFT JOIN items i ON i.app=a.app AND i.item_id=a.item_id "
+                    "ORDER BY a.id DESC LIMIT 300")
+    return render(request, "activity.html", rows=rows, kind=kind)
+
+
+@app.get("/groups", response_class=HTMLResponse)
+def groups_page(request: Request):
+    rows = db.q("SELECT *, (failed*1.0/(failed+passed)) AS rate FROM groups WHERE failed+passed>0 "
+                "ORDER BY claimed_failed DESC, failed DESC LIMIT 300")
+    return render(request, "groups.html", rows=rows)
+
+
+@app.get("/filters", response_class=HTMLResponse)
+def filters_page(request: Request):
+    fid = request.query_params.get("id")
+    flist = filters.all_filters()
+    current = None
+    if fid == "new":
+        current = {"id": None, "name": "", "app": "both", "match": "any", "conditions": "[]", "auto_monitor": 1,
+                   "auto_replace": 0, "whisper": 1, "pinned": 0, "scan_on_save": 1}
+    elif fid and fid.isdigit():
+        current = filters.get(int(fid))
+    elif flist:
+        current = flist[0]
+    items = db.q("SELECT app, item_id, title, year, meta, status, monitored FROM items")
+    for f in flist:
+        hits = [i for i in items if filters.matches(i, f)]
+        f["match_count"] = len(hits)
+        f["conds"] = db.jload(f["conditions"], []) or []
+    options = {"tag": set(), "genre": set(), "quality_profile": set(), "root_folder": set(), "original_language": set(),
+               "network": set()}
+    for i in items:
+        m = db.jload(i["meta"], {}) or {}
+        for k in options:
+            v = m.get(k)
+            for x in (v if isinstance(v, list) else [v]):
+                if x:
+                    options[k].add(str(x))
+    return render(request, "filters.html", flist=flist, current=current, fields=filters.FIELDS, ops=filters.OPS,
+                  options={k: sorted(v, key=str.lower)[:300] for k, v in options.items()})
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    base = str(request.base_url).rstrip("/")
+    return render(request, "settings.html", s=settings.all_public(), base_url=base,
+                  whisper_ok=lang.whisper_available(), username=(db.q1("SELECT username FROM users") or {}).get("username", ""),
+                  events=notify.EVENTS, welcome=request.query_params.get("welcome"))
+
+
+# ------------------------------------------------------------------ JSON API
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/status")
+def api_status():
+    return {"version": __version__, "busy": engine.current is not None, "queue": engine.queue_size(),
+            "counts": counts(), "dry_run": settings.get("dry_run"), "next_scan": engine.next_full_scan}
+
+
+@app.post("/api/items/monitor")
+async def api_monitor(request: Request):
+    data = await body(request)
+    a, ids, on = app_of(data), ids_of(data), bool(data.get("monitored"))
+    if not a:
+        return JSONResponse({"error": "bad app"}, 400)
+    for i in ids:
+        db.x("UPDATE items SET monitored=?, monitor_source='manual' WHERE app=? AND item_id=?", (1 if on else 0, a, i))
+        if on:
+            engine.enqueue("scan_item", a, i, False)
+    return {"ok": True, "count": len(ids)}
+
+
+@app.post("/api/items/scan")
+async def api_scan_items(request: Request):
+    data = await body(request)
+    a, ids = app_of(data), ids_of(data)
+    if not a:
+        return JSONResponse({"error": "bad app"}, 400)
+    for i in ids:
+        db.x("UPDATE items SET monitored=1, monitor_source=COALESCE(monitor_source,'manual') WHERE app=? AND item_id=?", (a, i))
+        engine.enqueue("scan_item", a, i, bool(data.get("force")))
+    return {"ok": True, "queued": len(ids)}
+
+
+@app.post("/api/scan")
+async def api_scan_all(request: Request):
+    engine.next_full_scan = time.time() + max(5, int(settings.get("scan_interval_min") or 60)) * 60
+    engine.enqueue("full_scan")
+    return {"ok": True}
+
+
+@app.post("/api/sync")
+async def api_sync(request: Request):
+    for a in arr.configured_apps():
+        engine.enqueue("sync", a)
+    return {"ok": True}
+
+
+@app.post("/api/slots/{action}")
+async def api_slots(request: Request, action: str):
+    data = await body(request)
+    a, ids = app_of(data), ids_of(data)
+    if not a or action not in ("try", "reset", "stop", "accept"):
+        return JSONResponse({"error": "bad request"}, 400)
+    for sid in ids:
+        if action == "try":
+            engine.enqueue("try", a, sid, True, True)
+        elif action == "reset":
+            engine.reset(a, sid)
+        elif action == "stop":
+            engine.stop_waiting(a, sid)
+        else:
+            engine.accept(a, sid)
+    return {"ok": True, "count": len(ids)}
+
+
+@app.post("/api/filters")
+async def api_filter_save(request: Request):
+    data = await body(request)
+    f = filters.clean(data)
+    fid = data.get("id")
+    cols = ["name", "app", "match", "conditions", "auto_monitor", "auto_replace", "whisper", "pinned", "scan_on_save"]
+    vals = [f[c] if c != "conditions" else json.dumps(f[c]) for c in cols]
+    if fid and str(fid).isdigit() and filters.get(int(fid)):
+        db.x(f"UPDATE filters SET {','.join(c + '=?' for c in cols)} WHERE id=?", (*vals, int(fid)))
+        fid = int(fid)
+    else:
+        fid = db.x(f"INSERT INTO filters ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", vals)
+    flt = filters.get(fid)
+    hits = [i for i in db.q("SELECT * FROM items") if filters.matches(i, flt)]
+    if data.get("monitor_now"):
+        for i in hits:
+            if not i["monitored"]:
+                db.x("UPDATE items SET monitored=1, monitor_source='filter' WHERE app=? AND item_id=?", (i["app"], i["item_id"]))
+    if f["scan_on_save"]:
+        for i in hits:
+            if i["monitored"] or data.get("monitor_now"):
+                engine.enqueue("scan_item", i["app"], i["item_id"], False)
+    return {"ok": True, "id": fid, "matches": len(hits)}
+
+
+@app.post("/api/filters/preview")
+async def api_filter_preview(request: Request):
+    data = await body(request)
+    f = filters.clean(data)
+    f["conditions"] = json.dumps(f["conditions"])
+    items = db.q("SELECT * FROM items")
+    hits = [i for i in items if filters.matches(i, f)]
+    return {"series": sum(1 for i in hits if i["app"] == "sonarr"), "movies": sum(1 for i in hits if i["app"] == "radarr")}
+
+
+@app.delete("/api/filters/{fid}")
+def api_filter_delete(fid: int):
+    db.x("DELETE FROM filters WHERE id=?", (fid,))
+    return {"ok": True}
+
+
+SETTING_TYPES = {
+    "sonarr_url": str, "radarr_url": str, "sonarr_api_key": str, "radarr_api_key": str,
+    "dry_run": bool, "scan_interval_min": int, "max_actions_per_hour": int, "max_attempts": int,
+    "replace_timeout_hours": int, "wait_weekly_weeks": int, "wait_cutoff_months": int,
+    "whisper_enabled": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
+    "path_mappings": str, "english_regex": str, "explicit_english_regex": str,
+    "notify_urls": str, "notify_events": list, "digest_enabled": bool,
+    "plex_url": str, "plex_token": str, "plex_path_mappings": str,
+    "auth_method": str, "auth_required": str,
+}
+LIMITS = {"scan_interval_min": (5, 1440), "max_actions_per_hour": (1, 100), "max_attempts": (1, 10),
+          "replace_timeout_hours": (6, 336), "wait_weekly_weeks": (1, 52), "wait_cutoff_months": (0, 60),
+          "whisper_clips": (1, 6)}
+
+
+@app.post("/api/settings")
+async def api_settings(request: Request):
+    data = await body(request)
+    errors = []
+    for k, typ in SETTING_TYPES.items():
+        if k not in data or settings.env_value(k) is not None:
+            continue
+        v = data[k]
+        if k in settings.SECRET_KEYS and (v is None or str(v).startswith("•") or str(v) == ""):
+            continue  # unchanged secret
+        try:
+            if typ is bool:
+                v = bool(v)
+            elif typ is int:
+                v = int(v)
+                lo, hi = LIMITS.get(k, (0, 10 ** 6))
+                v = max(lo, min(hi, v))
+            elif typ is float:
+                v = max(0.3, min(0.99, float(v)))
+            elif typ is list:
+                v = [e for e in v if e in notify.EVENTS]
+            else:
+                v = str(v).strip()[:4000]
+        except (TypeError, ValueError):
+            errors.append(k)
+            continue
+        if k.endswith("_url") and k != "notify_urls" and v and not re.match(r"^https?://", v):
+            errors.append(k)
+            continue
+        if k in ("english_regex", "explicit_english_regex"):
+            try:
+                re.compile(v)
+            except re.error:
+                errors.append(k)
+                continue
+        if k == "auth_method" and v not in ("forms", "basic", "external"):
+            continue
+        if k == "auth_required" and v not in ("enabled", "disabled_for_local"):
+            continue
+        if k == "whisper_model" and v not in ("tiny", "base", "small", "medium"):
+            continue
+        settings.set(k, v)
+    if errors:
+        return JSONResponse({"ok": False, "errors": errors}, 400)
+    return {"ok": True}
+
+
+@app.post("/api/settings/credentials")
+async def api_credentials(request: Request):
+    data = await body(request)
+    user, pw = str(data.get("username") or "").strip(), str(data.get("password") or "")
+    if not user or len(pw) < 8:
+        return JSONResponse({"error": "Username required and password must be at least 8 characters"}, 400)
+    auth.create_user(user, pw)
+    return {"ok": True}
+
+
+@app.post("/api/settings/test/{app_name}")
+async def api_test(request: Request, app_name: str):
+    if app_name not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    data = await body(request)
+    url = str(data.get("url") or settings.get(f"{app_name}_url") or "")
+    key = data.get("api_key")
+    if not key or str(key).startswith("•"):
+        key = settings.get(f"{app_name}_api_key")
+    try:
+        st = arr.client(app_name, url, key).status() or {}
+        return {"ok": True, "version": st.get("version", "?")}
+    except arr.ArrError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, 400)
+
+
+@app.post("/api/settings/test-notify")
+async def api_test_notify(request: Request):
+    ok = notify.send("digest", "Test notification", "If you can read this, Dubbarr notifications work.", force=True)
+    return {"ok": ok}
+
+
+@app.post("/api/settings/regenerate-key")
+async def api_regen(request: Request):
+    if settings.env_value("api_key"):
+        return JSONResponse({"error": "API key is set by DUBBARR_API_KEY"}, 400)
+    import secrets as _s
+    settings.set("api_key", _s.token_hex(16))
+    return {"ok": True, "api_key": settings.get("api_key")}
+
+
+@app.post("/api/webhook/{app_name}")
+async def webhook(request: Request, app_name: str):
+    if app_name not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    raw = await request.body()
+    if len(raw) > 2_000_000:
+        return JSONResponse({"error": "too large"}, 413)
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "bad json"}, 400)
+    event = data.get("eventType", "")
+    if event == "Test":
+        db.log("info", f"{app_name.title()} webhook test received", "The connection works.")
+        return {"ok": True}
+    obj = data.get("series" if app_name == "sonarr" else "movie") or {}
+    try:
+        iid = int(obj.get("id"))
+    except (TypeError, ValueError):
+        return {"ok": True, "ignored": True}
+    # only the id is used: everything else is looked up fresh from Sonarr/Radarr
+    if event in ("Download", "Upgrade", "SeriesAdd", "MovieAdded", "Rename", "MovieFileDelete", "EpisodeFileDelete"):
+        engine.enqueue("sync_item", app_name, iid)
+    return {"ok": True}
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return RedirectResponse("/static/logo.svg")

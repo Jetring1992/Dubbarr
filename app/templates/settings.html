@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<div class="bar"><h1>Settings</h1></div>
+{% if welcome %}<div class="flash">Welcome to Dubbarr. Connect Sonarr and Radarr below, save, then make a filter (for example “Anime”) on the Filters page. Dry run is on, so nothing gets deleted until you turn it off.</div>{% endif %}
+
+<form id="settings-form" style="display:flex;flex-direction:column;gap:18px" autocomplete="off">
+  {% for a, name in [('sonarr','Sonarr'),('radarr','Radarr')] %}
+  <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
+    <h2>{{ name }}</h2>
+    <div class="grid2">
+      <label class="field">URL<input class="input" name="{{ a }}_url" value="{{ s[a ~ '_url'] }}" placeholder="http://192.168.1.10:{{ '8989' if a == 'sonarr' else '7878' }}" {{ 'disabled' if s[a ~ '_url_from_env'] }}></label>
+      <label class="field">API key <span>{{ '(set by environment variable)' if s[a ~ '_api_key_from_env'] else '(Settings → General in ' ~ name ~ ')' }}</span>
+        <input class="input" name="{{ a }}_api_key" type="password" value="{{ s[a ~ '_api_key'] }}" placeholder="paste API key" {{ 'disabled' if s[a ~ '_api_key_from_env'] }}></label>
+    </div>
+    <div class="bar"><button type="button" class="btn sm" data-test="{{ a }}">Test connection</button>
+      <span class="sub">Webhook URL for {{ name }} → Settings → Connect → Webhook (On Import, On Upgrade, On {{ 'Series' if a == 'sonarr' else 'Movie' }} Added):</span></div>
+    <code style="overflow-wrap:anywhere;background:#0f1114;border:1px solid var(--line2);padding:10px 12px;border-radius:8px">{{ base_url }}/api/webhook/{{ a }}?apikey={{ s.api_key }}</code>
+  </section>
+  {% endfor %}
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
+    <h2>Behaviour</h2>
+    <label class="row"><span class="toggle"><input type="checkbox" name="dry_run" {{ 'checked' if s.dry_run }}><span></span></span>
+      <span class="t"><span>Dry run</span><small>Only log what would happen. Turn off when the Activity log looks right.</small></span></label>
+    <div class="grid2" style="margin-top:8px">
+      <label class="field">Scan every (minutes)<input class="input" type="number" name="scan_interval_min" value="{{ s.scan_interval_min }}" min="5"></label>
+      <label class="field">Max replacements per hour<input class="input" type="number" name="max_actions_per_hour" value="{{ s.max_actions_per_hour }}" min="1"></label>
+      <label class="field">Max tries per episode/movie<input class="input" type="number" name="max_attempts" value="{{ s.max_attempts }}" min="1"></label>
+      <label class="field">Give a replacement this long to arrive (hours)<input class="input" type="number" name="replace_timeout_hours" value="{{ s.replace_timeout_hours }}" min="6"></label>
+    </div>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Waiting for dub</h2>
+    <p class="sub" style="margin:0">Waiting never downloads or deletes anything. It only checks the indexers through Sonarr/Radarr and keeps your current file.</p>
+    <div class="grid2">
+      <label class="field">Check weekly for the first (weeks), then monthly<input class="input" type="number" name="wait_weekly_weeks" value="{{ s.wait_weekly_weeks }}" min="1"></label>
+      <label class="field">Stop waiting after (months, 0 = never)<input class="input" type="number" name="wait_cutoff_months" value="{{ s.wait_cutoff_months }}" min="0"></label>
+    </div>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Detection</h2>
+    <label class="row"><span class="toggle"><input type="checkbox" name="whisper_enabled" {{ 'checked' if s.whisper_enabled }}><span></span></span>
+      <span class="t"><span>Whisper for untagged tracks {% if not whisper_ok %}<span class="r">(not installed in this image)</span>{% endif %}</span><small>Listens to short clips from the middle of the file when an audio track has no language tag.</small></span></label>
+    <div class="grid2">
+      <label class="field">Whisper model
+        <select class="input" name="whisper_model">{% for m in ['tiny','base','small'] %}<option {{ 'selected' if s.whisper_model == m }}>{{ m }}</option>{% endfor %}</select></label>
+      <label class="field">Confidence needed (0.3–0.99)<input class="input" type="number" step="0.05" name="whisper_threshold" value="{{ s.whisper_threshold }}"></label>
+      <label class="field">Clips per track<input class="input" type="number" name="whisper_clips" value="{{ s.whisper_clips }}" min="1" max="6"></label>
+    </div>
+    <label class="field">Path mappings, one per line: <code>/path/in/sonarr=/path/in/dubbarr</code>. Needed for ffprobe and Whisper; leave empty if the paths match.
+      <textarea class="input" name="path_mappings" placeholder="/data/media=/media">{{ s.path_mappings }}</textarea></label>
+    <details><summary>Advanced: what counts as an English release name</summary>
+      <div class="grid2" style="margin-top:12px">
+        <label class="field">Candidate regex (release must match)<input class="input mono" name="english_regex" value="{{ s.english_regex }}"></label>
+        <label class="field">Preferred regex (ranked first)<input class="input mono" name="explicit_english_regex" value="{{ s.explicit_english_regex }}"></label>
+      </div></details>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Notifications</h2>
+    <label class="field">Apprise URLs, one per line (e.g. <code>discord://webhook_id/token</code>, <code>pover://user@token</code>, <code>ntfy://topic</code>, <code>tgram://bot/chat</code>)
+      <textarea class="input" name="notify_urls" placeholder="discord://...">{{ s.notify_urls }}</textarea></label>
+    <div class="grid2">
+      {% for k, l in events.items() if k != 'digest' %}
+      <label class="row" style="padding:4px 0"><span class="toggle"><input type="checkbox" name="notify_events" data-list="1" value="{{ k }}" {{ 'checked' if k in s.notify_events }}><span></span></span><span>{{ l }}</span></label>
+      {% endfor %}
+      <label class="row" style="padding:4px 0"><span class="toggle"><input type="checkbox" name="digest_enabled" {{ 'checked' if s.digest_enabled }}><span></span></span><span>Monthly digest of what's still waiting</span></label>
+    </div>
+    <div><button type="button" class="btn sm" id="test-notify">Send test</button></div>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Plex (optional)</h2>
+    <p class="sub" style="margin:0">After a bad file is removed, Dubbarr asks Plex to refresh that folder so it disappears right away.</p>
+    <div class="grid2">
+      <label class="field">Plex URL<input class="input" name="plex_url" value="{{ s.plex_url }}" placeholder="http://192.168.1.10:32400" {{ 'disabled' if s.plex_url_from_env }}></label>
+      <label class="field">Plex token<input class="input" type="password" name="plex_token" value="{{ s.plex_token }}" {{ 'disabled' if s.plex_token_from_env }}></label>
+    </div>
+    <label class="field">Plex path mappings (<code>/path/in/sonarr=/path/in/plex</code>)<textarea class="input" name="plex_path_mappings">{{ s.plex_path_mappings }}</textarea></label>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Security</h2>
+    <div class="grid2">
+      <label class="field">Authentication method
+        <select class="input" name="auth_method">
+          <option value="forms" {{ 'selected' if s.auth_method == 'forms' }}>Forms (login page)</option>
+          <option value="basic" {{ 'selected' if s.auth_method == 'basic' }}>Basic (browser popup)</option>
+          <option value="external" {{ 'selected' if s.auth_method == 'external' }}>External (reverse proxy handles it)</option>
+        </select></label>
+      <label class="field">Authentication required
+        <select class="input" name="auth_required">
+          <option value="enabled" {{ 'selected' if s.auth_required == 'enabled' }}>Enabled</option>
+          <option value="disabled_for_local" {{ 'selected' if s.auth_required == 'disabled_for_local' }}>Disabled for local addresses</option>
+        </select></label>
+    </div>
+    <p class="sub" style="margin:0">Behind a reverse proxy, every request looks local to Dubbarr, so don't combine a proxy with “Disabled for local addresses”. Only pick External if Dubbarr sits behind a proxy with its own login (Authelia, Authentik…) and its port isn't reachable any other way.</p>
+    <div class="grid2">
+      <label class="field">Username<input class="input" id="cred-user" name="_u" value="{{ username }}" autocomplete="username"></label>
+      <label class="field">New password<input class="input" id="cred-pass" name="_p" type="password" autocomplete="new-password" placeholder="at least 8 characters"></label>
+    </div>
+    <div><button type="button" class="btn sm" id="save-creds">Update login</button></div>
+    <label class="field">API key (for webhooks and scripts){% if s.api_key_from_env %} — set by DUBBARR_API_KEY{% endif %}
+      <input class="input mono" value="{{ s.api_key }}" readonly name="_k"></label>
+    <div><button type="button" class="btn sm" id="regen-key" {{ 'disabled' if s.api_key_from_env }}>Regenerate API key</button></div>
+  </section>
+
+  <div class="bar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0">
+    <div class="right"><button type="submit" class="btn pri">Save settings</button></div>
+  </div>
+</form>
+{% endblock %}
