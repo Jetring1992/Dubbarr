@@ -8,9 +8,16 @@
 <link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
+<header class="topbar">
+  <button type="button" class="hamb" id="menu-btn" aria-label="Menu" aria-controls="side" aria-expanded="false">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <a class="brand" href="/"><img src="/static/logo.svg" alt=""> Dubbarr</a>
+  <span class="topmode">{% if busy %}<span class="g">Working…</span> · {% endif %}{% if dry_run %}<span class="y">Dry run</span>{% else %}<span class="g">Live</span>{% endif %}</span>
+</header>
+<div class="scrim" id="scrim" hidden></div>
 <div class="layout">
-  <nav class="side" aria-label="Main">
-    <a class="brand" href="/"><img src="/static/logo.svg" alt=""> Dubbarr</a>
+  <nav class="side" id="side" aria-label="Main">
     <div class="nav">
       <a href="/series" class="{{ 'on' if path.startswith('/series') or path.startswith('/item/sonarr') }}">Series <span class="pill n">{{ counts.series }}</span></a>
       <a href="/movies" class="{{ 'on' if path.startswith('/movies') or path.startswith('/item/radarr') }}">Movies <span class="pill n">{{ counts.movies }}</span></a>

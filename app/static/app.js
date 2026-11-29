@@ -32,6 +32,32 @@
   }
   window.dubbarr = { api, toast };
 
+  // ---------------------------------------------------------- side menu (Sonarr-style)
+  const menuBtn = $("#menu-btn"), scrim = $("#scrim");
+  const mobile = () => window.matchMedia("(max-width:1100px)").matches;
+  function store(v) { try { localStorage.setItem("dubbarr-side", v); } catch (e) { /* ignore */ } }
+  function stored() { try { return localStorage.getItem("dubbarr-side"); } catch (e) { return null; } }
+  if (!mobile() && stored() === "hidden") document.body.classList.add("side-hidden");
+  function setOpen(open) {
+    document.body.classList.toggle("side-open", open);
+    if (scrim) scrim.hidden = !open;
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  if (menuBtn) {
+    menuBtn.setAttribute("aria-expanded", mobile() ? "false" : String(!document.body.classList.contains("side-hidden")));
+    menuBtn.addEventListener("click", () => {
+      if (mobile()) setOpen(!document.body.classList.contains("side-open"));
+      else {
+        const hidden = document.body.classList.toggle("side-hidden");
+        store(hidden ? "hidden" : "shown");
+        menuBtn.setAttribute("aria-expanded", String(!hidden));
+      }
+    });
+  }
+  if (scrim) scrim.addEventListener("click", () => setOpen(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("side-open")) setOpen(false); });
+  $$("#side a").forEach((a) => a.addEventListener("click", () => { if (mobile()) setOpen(false); }));
+
   // ---------------------------------------------------------- selection + bulk actions
   function selected() { return $$(".rowcheck:checked").map((c) => c.value); }
   function refreshSel() {
