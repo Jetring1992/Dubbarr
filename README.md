@@ -2,7 +2,7 @@
 
 # Dubbarr
 
-Dubbarr checks the files in Sonarr and Radarr for an **English audio track**. It's built for anime, where releases called "Dual Audio" sometimes turn out to be Japanese + Portuguese.
+Dubbarr checks the files in Sonarr and Radarr for an **English audio track**. It's built for anime, where releases labeled "Dual Audio" or "Multi" sometimes have no English at all: Japanese + Portuguese, Japanese + Spanish, Japanese + German, Italian, French, etc.
 
 - **Passes** any file with an English track, no matter how many other languages it has.
 - **Flags** files with no English and notifies you. You keep the file until something better exists.

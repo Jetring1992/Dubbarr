@@ -7,7 +7,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Jetring1992/dubbarr/issues</Support>
   <Project>https://github.com/Jetring1992/dubbarr</Project>
-  <Overview>Checks Sonarr and Radarr files for an English audio track. Files without English are flagged; with one click (or automatically per filter) Dubbarr blocklists the release, deletes the file, re-monitors and grabs an English release. If no English release exists yet it waits for the dub and checks weekly, then monthly. Sonarr-style custom filters, Whisper detection for untagged tracks, notifications via Apprise. Starts in dry-run mode.</Overview>
+  <Overview>Checks Sonarr and Radarr files for an English audio track. Built for anime, where "Dual Audio" or "Multi" releases sometimes turn out to be Japanese + Portuguese, Spanish, German, Italian, French, etc. with no English at all. Files without English are flagged; with one click (or automatically per filter) Dubbarr blocklists the release, deletes the file, re-monitors and grabs an English release. If no English release exists yet it waits for the dub and checks weekly, then monthly. Sonarr-style custom filters, Whisper detection for untagged tracks, notifications via Apprise. Starts in dry-run mode.</Overview>
   <Category>MediaApp:Video Downloaders: Tools:</Category>
   <WebUI>http://[IP]:[PORT:6363]/</WebUI>
   <Icon>https://raw.githubusercontent.com/Jetring1992/dubbarr/main/unraid/dubbarr.png</Icon>
