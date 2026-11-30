@@ -78,8 +78,8 @@ with TestClient(app, base_url="http://localhost") as c:
 
     # ---- default Anime filter exists on a fresh install
     dflt = db.q1("SELECT * FROM filters WHERE name='Anime'")
-    check(dflt and dflt["auto_monitor"] == 1 and dflt["auto_replace"] == 0 and dflt["strip"] == 0,
-          "fresh install has an Anime filter (auto-monitor on, never acts by itself)")
+    check(dflt and dflt["auto_monitor"] == 0 and dflt["auto_replace"] == 0 and dflt["strip"] == 0,
+          "fresh install has an Anime filter that monitors nothing and never acts by itself")
     db.x("DELETE FROM filters")  # the rest of the test builds its own
 
     # ---- filter: Anime, auto-monitor
@@ -149,6 +149,13 @@ with TestClient(app, base_url="http://localhost") as c:
     engine.job_check_queue()
     check(("dequeue", 77, "true", "false", "true") in mock_arr.calls, "import-blocked download removed WITHOUT a Sonarr blocklist, no auto-redownload")
     check(slot(12)["status"] == "missing" and engine.queue_size() >= 1, "slot goes back to missing and a retry is queued")
+    # an episode whose file Dubbarr removed stays visible even with no file and no download
+    saved = mock_arr.S["episodes"][1]["episodeFileId"]
+    mock_arr.S["episodes"][1]["episodeFileId"] = 0
+    engine.job_scan_item("sonarr", 1)
+    check(slot(12) and slot(12)["status"] == "missing" and slot(12)["detail"].startswith("No file"),
+          "episode Dubbarr emptied stays listed as missing (not dropped)")
+    mock_arr.S["episodes"][1]["episodeFileId"] = saved
     # put it back as if the next release was grabbed, so the rest of the test continues
     db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE' WHERE slot_id=12")
 

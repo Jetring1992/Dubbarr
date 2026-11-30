@@ -53,6 +53,7 @@ DEFAULTS = {
     "plex_path_mappings": "",
     "last_backup": 0,
     "default_filters_done": False,
+    "default_filter_fix_done": False,
 }
 
 SECRET_KEYS = {"sonarr_api_key", "radarr_api_key", "plex_token", "secret_key", "api_key"}
@@ -131,8 +132,15 @@ def ensure_bootstrap():
                      {"field": "series_type", "op": "is", "value": "anime"},
                      {"field": "tag", "op": "any_of", "value": "anime"},
                      {"field": "genre", "op": "is", "value": "anime"}]),
-                  1, 0, 1, 1, 0, "", json.dumps(["jpn"]), 0))
+                  0, 0, 1, 1, 0, "", json.dumps(["jpn"]), 0))
         set("default_filters_done", True)
+        set("default_filter_fix_done", True)
+    if not get("default_filter_fix_done"):
+        # v1.6.0 created the Anime filter with auto-monitor on, which monitored every anime. Undo that:
+        # turn auto-monitor off and unmonitor only what the filter monitored (hand-picked shows stay).
+        db.x("UPDATE filters SET auto_monitor=0 WHERE name='Anime'")
+        db.x("UPDATE items SET monitored=0, monitor_source=NULL WHERE monitor_source='filter'")
+        set("default_filter_fix_done", True)
     if not get("secret_key"):
         set("secret_key", secrets.token_urlsafe(48))
     if not get("api_key"):

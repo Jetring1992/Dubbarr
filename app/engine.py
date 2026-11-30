@@ -359,6 +359,8 @@ class Engine:
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
         if not item:
             return
+        if not item["monitored"] and not force:
+            return  # unmonitored since this was queued
         flags = filters.item_flags(item)
         files = c.files(item_id)
         self._store_langs(app, item_id, files)
@@ -401,6 +403,11 @@ class Engine:
                            "No new file after the timeout.", app, item_id, s["slot_id"])
             elif s["status"] in ("waiting", "gave_up"):
                 continue
+            elif s["file_id"] is None or (s["attempts"] or 0) > 0:
+                # Dubbarr removed this file to replace it: keep the episode visible until a new file arrives
+                if s["status"] != "missing" or not (s["detail"] or "").startswith("No file"):
+                    self._set(s, status="missing", detail="No file right now (Dubbarr removed the old one). "
+                                                          "Try again searches for an English release.")
             else:
                 db.x("DELETE FROM slots WHERE app=? AND slot_id=?", (app, s["slot_id"]))
 
