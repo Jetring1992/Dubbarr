@@ -29,6 +29,7 @@ DEFAULTS = {
     "whisper_model": "base",
     "whisper_threshold": 0.70,
     "whisper_clips": 3,
+    "verify_before_replace": True,     # listen to non-English-tagged tracks before deleting anything (mislabeled dubs)
     "path_mappings": "",               # lines of  /path/in/sonarr=/path/in/dubbarr
     "primary_language": "eng",         # required: a file without it gets replaced
     "secondary_languages": [],         # allowed to stay when stripping

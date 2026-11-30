@@ -294,6 +294,35 @@ with TestClient(app, base_url="http://localhost") as c:
     check("eng" in it2["audio_langs"] and db.q1("SELECT 1 FROM probes WHERE file_id=150"),
           "Check files finds the English track Sonarr missed (this show's primary is Spanish via the Latino filter)")
 
+    # ---- English dub track mislabeled as Japanese
+    _sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=300:d=3", "-c:a", "aac",
+             "-metadata:s:a:0", "language=jpn", "-y", "/tmp/dubbarr-probe/dub.mkv"], check=True)
+    settings.set("whisper_enabled", True)
+    lang.whisper_available = lambda: True
+    lang.whisper_detect = lambda p, i: ("en", 0.93, [])
+    mock_arr.S["files"][101].update({"id": 101, "path": "/tmp/dubbarr-probe/dub.mkv", "mediaInfo": {"audioLanguages": "jpn"},
+                                     "sceneName": "Dan.Da.Dan.S01E01.[English Dub].1080p-GroupT"})
+    for e in mock_arr.S["episodes"]:
+        if e["id"] == 11:
+            e["episodeFileId"] = 101
+    mock_arr.S["files"][101]["id"] = 101
+    db.x("DELETE FROM slots WHERE slot_id=11")
+    engine.job_scan_item("sonarr", 1)
+    check(slot(11)["status"] == "ok" and "actually English" in slot(11)["detail"],
+          f"name says English Dub, tag says JPN: Whisper confirms English, not flagged ({slot(11)['status']}: {slot(11)['detail']})")
+    # same file without the telling name: flagged, but Try again listens before deleting
+    mock_arr.S["files"][101]["sceneName"] = "Dan.Da.Dan.S01E01.1080p-GroupT"
+    mock_arr.S["files"][101]["id"] = 101
+    db.x("DELETE FROM slots WHERE slot_id=11")
+    engine.job_scan_item("sonarr", 1)
+    check(slot(11)["status"] == "missing", "plain name + JPN tag is flagged missing")
+    settings.set("dry_run", False)
+    mock_arr.calls.clear()
+    engine.job_try("sonarr", 11, True, True)
+    check(slot(11)["status"] == "ok" and not [x for x in mock_arr.calls if x[0] in ("delete_episodefile", "grab")],
+          "Try again hears English on the JPN-tagged track and keeps the file")
+    settings.set("dry_run", True)
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
               "/groups", "/filters", "/filters?id=new", "/settings"]:

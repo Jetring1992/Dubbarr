@@ -16,7 +16,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.5.4"
+__version__ = "1.5.5"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -652,7 +652,7 @@ SETTING_TYPES = {
     "sonarr_url": str, "radarr_url": str, "sonarr_api_key": str, "radarr_api_key": str,
     "dry_run": bool, "scan_interval_min": int, "max_actions_per_hour": int, "max_attempts": int,
     "replace_timeout_hours": int, "wait_weekly_weeks": int, "wait_cutoff_months": int,
-    "whisper_enabled": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
+    "whisper_enabled": bool, "verify_before_replace": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
     "path_mappings": str, "language_keywords": str, "primary_language": str, "secondary_languages": list,
     "strip_default": bool, "strip_subtitles": bool, "strip_auto_hours": int, "strip_skip_hardlinks": bool,
     "set_default_track": bool, "recycle_days": int, "skip_specials": bool,

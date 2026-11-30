@@ -444,6 +444,20 @@ class Engine:
         was = prev["status"] if prev else None
         title = item["title"]
 
+        # name says English (e.g. "[English Dub]") but the tags don't: listen before calling it missing
+        if status == "missing" and new_file and languages.release_rx(flags["languages"], include_multi=False).search(
+                f.get("sceneName") or f.get("relativePath") or ""):
+            hit = lang.verify_mislabeled(f.get("path"), flags["languages"])
+            if hit:
+                code, conf, idx, tagged = hit
+                status = "ok"
+                detail = (f"Track tagged {languages.name(tagged) if tagged else 'untagged'} is actually "
+                          f"{languages.name(code)} (Whisper {conf:.0%})")
+                for t in result["tracks"]:
+                    if t.get("index") == idx:
+                        t.update({"label": f"{languages.short(tagged) or 'UND'} → {languages.short(code)}",
+                                  "kind": "whisper_want", "code": code})
+
         # a file the user accepted stays accepted until it changes
         if prev and not new_file and prev["status"] == "ok" and (prev["detail"] or "").startswith("Marked OK"):
             status, detail = "ok", prev["detail"]
@@ -595,6 +609,18 @@ class Engine:
         ), reverse=True)
         return good
 
+    def _mark_mislabeled(self, slot, code, conf, idx, tagged, name):
+        tracks = db.jload(slot["tracks"], []) or []
+        for t in tracks:
+            if t.get("index") == idx or (not any("index" in x for x in tracks) and t.get("code") == tagged):
+                t.update({"label": f"{languages.short(tagged) or 'UND'} → {languages.short(code)}", "kind": "whisper_want",
+                          "code": code, "whisper": {"lang": code, "conf": round(conf, 2)}})
+                break
+        detail = (f"Track tagged {languages.name(tagged) if tagged else 'untagged'} is actually "
+                  f"{languages.name(code)} (Whisper {conf:.0%}); kept the file")
+        self._set(slot, status="ok", detail=detail, tracks=json.dumps(tracks))
+        db.log("ok", f"{name}: mislabeled track, not replaced", detail, slot["app"], slot["item_id"], slot["slot_id"])
+
     def _schedule_wait(self, slot):
         since = slot["waiting_since"] or now()
         weekly = int(settings.get("wait_weekly_weeks") or 8) * 7 * DAY
@@ -647,6 +673,13 @@ class Engine:
                 if g2 and g2.get("downloadId") == grab["downloadId"]:
                     group.append(s)
 
+        # Last safety check before anything is deleted: is a track tagged e.g. Japanese actually the English dub?
+        if act and slot["status"] in ("missing", "review"):
+            hit = lang.verify_mislabeled(slot["path"], flags["languages"])
+            if hit:
+                code, conf, idx, tagged = hit
+                self._mark_mislabeled(slot, code, conf, idx, tagged, name)
+                return
         cands = self._candidates(app, c, slot, group, flags["languages"])
         if not cands:
             for s in group:

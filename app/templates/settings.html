@@ -78,6 +78,8 @@
     <h2>Detection</h2>
     <label class="row"><span class="toggle"><input type="checkbox" name="whisper_enabled" {{ 'checked' if s.whisper_enabled }}><span></span></span>
       <span class="t"><span>Whisper for untagged tracks {% if not whisper_ok %}<span class="r">(not installed in this image)</span>{% endif %}</span><small>Listens to short clips from the middle of the file when an audio track has no language tag.</small></span></label>
+    <label class="row"><span class="toggle"><input type="checkbox" name="verify_before_replace" {{ 'checked' if s.verify_before_replace }}><span></span></span>
+      <span class="t"><span>Double-check with Whisper before replacing</span><small>Before deleting a file for missing English, listen to its other tracks too. Catches English dubs that are labeled Japanese. Also runs when the release name says English but the tags don't.</small></span></label>
     <div class="grid2">
       <label class="field">Whisper model
         <select class="input" name="whisper_model">{% for m in ['tiny','base','small'] %}<option {{ 'selected' if s.whisper_model == m }}>{{ m }}</option>{% endfor %}</select></label>

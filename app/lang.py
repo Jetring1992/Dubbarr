@@ -167,6 +167,32 @@ def whisper_detect(path, audio_index):
 
 # ---------------------------------------------------------------- verdict
 
+def verify_mislabeled(path, wanted):
+    """Before a file is replaced: listen to every audio track that is NOT tagged with a wanted language.
+    Some releases tag an English dub track as Japanese. Returns (code, confidence, track#) if Whisper confidently
+    hears a wanted language, else None. Needs the file reachable and Whisper on."""
+    if not (settings.get("whisper_enabled") and settings.get("verify_before_replace") and whisper_available()):
+        return None
+    local = settings.map_path(path) if path else None
+    streams = probe(local) if local else None
+    if not streams:
+        return None
+    wanted = set(wanted or languages.default_codes())
+    threshold = float(settings.get("whisper_threshold") or 0.7)
+    for st in streams:
+        if languages.canonical(st["lang"]) in wanted:
+            continue
+        try:
+            wl, conf, _ = whisper_detect(local, st["index"])
+        except Exception:  # noqa: BLE001 - can't verify: don't block the normal flow
+            log.exception("verify failed on %s", local)
+            return None
+        code = languages.whisper_to_code(wl) if wl else ""
+        if code in wanted and conf >= threshold:
+            return code, conf, st["index"], languages.canonical(st["lang"])
+    return None
+
+
 def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     """Decide a file's status.
 
