@@ -742,7 +742,11 @@ class Engine:
                 db.log("stripped" if v == "done" else "info", detail[0], detail[1], app, s["item_id"], slot_id)
 
         try:
-            strip.check_writable(local)
+            if settings.get("dry_run"):  # a preview only reads the file, so read-only media is fine
+                if not local or not os.path.isfile(local):
+                    raise strip.StripError("file isn't reachable inside the container (check the media mount)")
+            else:
+                strip.check_writable(local)
             p = strip.plan(local, flags["primary"], flags["keep"], flags["whisper"])
         except (strip.StripError, OSError) as e:
             state("skipped", (f"{name}: didn't strip tracks", str(e)) if manual or s["strip_state"] != "skipped" else None)
