@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DUBBARR_CONFIG=/config \
     WHISPER_MODEL_DIR=/opt/whisper \
     HF_HOME=/tmp/hf \
+    XDG_CACHE_HOME=/tmp/.cache \
     HF_HUB_DISABLE_TELEMETRY=1 \
     HF_HUB_OFFLINE=1 \
     PUID=99 \
