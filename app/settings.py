@@ -52,6 +52,7 @@ DEFAULTS = {
     "plex_token": "",
     "plex_path_mappings": "",
     "last_backup": 0,
+    "default_filters_done": False,
 }
 
 SECRET_KEYS = {"sonarr_api_key", "radarr_api_key", "plex_token", "secret_key", "api_key"}
@@ -121,6 +122,17 @@ def mask(v):
 
 
 def ensure_bootstrap():
+    if not get("default_filters_done"):
+        # a ready-made "Anime" filter: checks anime, keeps Japanese as a secondary language, never acts on its own
+        if not db.q1("SELECT 1 FROM filters WHERE name='Anime'"):
+            db.x("INSERT INTO filters (name, app, match, conditions, auto_monitor, auto_replace, whisper, pinned, "
+                 "scan_on_save, primary_language, secondary_languages, strip) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 ("Anime", "both", "any", json.dumps([
+                     {"field": "series_type", "op": "is", "value": "anime"},
+                     {"field": "tag", "op": "any_of", "value": "anime"},
+                     {"field": "genre", "op": "is", "value": "anime"}]),
+                  1, 0, 1, 1, 0, "", json.dumps(["jpn"]), 0))
+        set("default_filters_done", True)
     if not get("secret_key"):
         set("secret_key", secrets.token_urlsafe(48))
     if not get("api_key"):

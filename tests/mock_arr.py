@@ -180,6 +180,21 @@ def cover(iid: int, name: str):
     return Response(jpg, media_type="image/jpeg")
 
 
+QUEUE = []
+
+
+@app.get("/api/v3/queue")
+def queue():
+    return {"records": QUEUE}
+
+
+@app.delete("/api/v3/queue/{qid}")
+def dequeue(qid: int, removeFromClient: str = "", blocklist: str = "", skipRedownload: str = ""):
+    rec("dequeue", qid, removeFromClient, blocklist, skipRedownload)
+    QUEUE[:] = [q for q in QUEUE if q["id"] != qid]
+    return {}
+
+
 @app.get("/api/v3/movie")
 def movies():
     return S["movies"]

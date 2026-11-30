@@ -77,6 +77,17 @@ class ArrClient:
     def command(self, name, **body):
         return self.post("/command", {"name": name, **body})
 
+    def queue(self):
+        data = self.get("/queue", page=1, pageSize=500, includeUnknownSeriesItems="false",
+                        includeUnknownMovieItems="false") or {}
+        return data.get("records", []) if isinstance(data, dict) else data
+
+    def remove_from_queue(self, qid, blocklist=False):
+        """Remove from the download client (optionally blocklisting it) without Sonarr/Radarr searching again."""
+        return self._req("DELETE", f"/queue/{qid}", params={"removeFromClient": "true",
+                                                              "blocklist": "true" if blocklist else "false",
+                                                              "skipRedownload": "true"})
+
 
 class Sonarr(ArrClient):
     app = "sonarr"

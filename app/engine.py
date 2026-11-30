@@ -191,6 +191,8 @@ class Engine:
                     self.next_full_scan = now() + interval
                     self.enqueue("full_scan")
                 self.enqueue("waiting_checks")
+                if db.q1("SELECT 1 FROM slots WHERE status='replacing'"):
+                    self.enqueue("check_queue")
                 if settings.get("digest_enabled") and now() - float(settings.get("last_digest") or 0) > 30 * DAY:
                     self.enqueue("digest")
                 if now() - float(settings.get("last_backup") or 0) > DAY:
@@ -567,7 +569,9 @@ class Engine:
     def _candidates(self, app, c, slot, group_slots, wanted):
         rx = languages.release_rx(wanted)
         explicit = languages.release_rx(wanted, include_multi=False)
-        blocked = {r["release"] for r in db.q("SELECT release FROM local_blocklist WHERE app=?", (app,))}
+        ids = [s["slot_id"] for s in group_slots]
+        blocked = {r["release"] for r in db.q(
+            f"SELECT release FROM local_blocklist WHERE app=? AND slot_id IN ({','.join('?' * len(ids))})", (app, *ids))}
         blocked |= {s["release"] for s in group_slots if s["release"]}
         if app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
             releases = c.releases(seriesId=slot["item_id"], seasonNumber=slot["season"])
@@ -812,7 +816,7 @@ class Engine:
                 db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
                      (app, s["slot_id"], s["release"], now()))
             self._set(s, status="replacing", attempts=s["attempts"] + 1, replacing_since=now(), file_id=None,
-                      waiting_since=None, next_check=None, detail=f"Grabbed {best['title']}")
+                      waiting_since=None, next_check=None, detail=f"Grabbed {best['title']}", grabbed=best["title"])
             plex.refresh(s["path"])
         pack = f" ({len(group)} episodes from one pack)" if len(group) > 1 else ""
         db.log("replacing", f"Replacing {name}{pack}",
@@ -820,6 +824,70 @@ class Engine:
                app, slot["item_id"], slot_id)
         if was_waiting:
             notify.send("dub_found", f"{ln} dub found for {name}", f"Grabbed {best['title']}")
+
+    STUCK_STATES = ("importBlocked", "importFailed", "failedPending", "failed")
+
+    def job_check_queue(self):
+        """A replacement that can't be imported (wrong episode, not an upgrade, failed download...) is removed from
+        the download client, blocklisted, and the next release is tried."""
+        if not hasattr(self, "_stuck"):
+            self._stuck = {}
+        for app in arr.configured_apps():
+            slots = db.q("SELECT * FROM slots WHERE app=? AND status='replacing'", (app,))
+            if not slots:
+                continue
+            c = arr.client(app)
+            try:
+                records = c.queue()
+            except arr.ArrError as e:
+                log.warning("queue check failed: %s", e)
+                continue
+            for r in records:
+                state = r.get("trackedDownloadState") or ""
+                status = (r.get("trackedDownloadStatus") or "").lower()
+                stuck = state in self.STUCK_STATES or (state == "importPending" and status in ("warning", "error"))
+                if not stuck:
+                    self._stuck.pop((app, r.get("id")), None)
+                    continue
+                for s in slots:
+                    if app == "sonarr":
+                        mine = r.get("episodeId") in (db.jload(s["episode_ids"], []) or []) or (
+                            s["grabbed"] and r.get("title") == s["grabbed"] and r.get("seriesId") == s["item_id"])
+                    else:
+                        mine = r.get("movieId") == s["item_id"]
+                    if not mine:
+                        continue
+                    if s["grabbed"] and r.get("title") and r.get("title") != s["grabbed"]:
+                        continue  # some other download for this episode: not ours to touch
+                    first = self._stuck.setdefault((app, r.get("id")), now())
+                    if now() - first < 240:  # give Sonarr a few minutes to sort it out itself
+                        continue
+                    msgs = [m for sm in (r.get("statusMessages") or []) for m in (sm.get("messages") or [])]
+                    reason = msgs[0] if msgs else (r.get("errorMessage") or state)
+                    # Only a broken download is blocklisted in Sonarr/Radarr. An import problem (wrong episode match,
+                    # "not an upgrade") says nothing bad about the release, and a Sonarr blocklist would also stop the
+                    # right episode from grabbing it. Dubbarr just skips it for this episode.
+                    broken = state in ("failedPending", "failed")
+                    try:
+                        c.remove_from_queue(r["id"], blocklist=broken)
+                    except arr.ArrError as e:
+                        db.log("error", f"{item_title(app, s['item_id'])} {s['label']}: couldn't remove stuck download",
+                               str(e), app, s["item_id"], s["slot_id"])
+                        continue
+                    self._stuck.pop((app, r.get("id")), None)
+                    if s["grabbed"]:
+                        db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
+                             (app, s["slot_id"], s["grabbed"], now()))
+                    name = f"{item_title(app, s['item_id'])} {s['label'] if app == 'sonarr' else ''}".strip()
+                    db.log("missing", f"{name}: download couldn't be imported",
+                           f"{r.get('title')}: {reason}. Removed it" + (", blocklisted it (broken download)" if broken else
+                                                                       " (not blocklisted; skipped for this episode only)")
+                           + ", trying the next release.",
+                           app, s["item_id"], s["slot_id"])
+                    self._set(s, status="missing", replacing_since=None, grabbed=None,
+                              detail=f"Last download couldn't be imported ({reason[:120]}); trying the next release")
+                    self.enqueue("try", app, s["slot_id"], True, False)
+                    break
 
     def job_waiting_checks(self):
         due = db.q("SELECT * FROM slots WHERE status='waiting' AND (next_check IS NULL OR next_check<=?) LIMIT 20", (now(),))

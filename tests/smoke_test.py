@@ -76,6 +76,12 @@ with TestClient(app, base_url="http://localhost") as c:
     check("testkey" not in page, "API keys are masked on the settings page")
     check(c.post("/api/settings/test/sonarr", headers=h, json={}).json().get("version") == "4.0.99", "test connection")
 
+    # ---- default Anime filter exists on a fresh install
+    dflt = db.q1("SELECT * FROM filters WHERE name='Anime'")
+    check(dflt and dflt["auto_monitor"] == 1 and dflt["auto_replace"] == 0 and dflt["strip"] == 0,
+          "fresh install has an Anime filter (auto-monitor on, never acts by itself)")
+    db.x("DELETE FROM filters")  # the rest of the test builds its own
+
     # ---- filter: Anime, auto-monitor
     r = c.post("/api/filters", headers=h, json={"name": "Anime", "app": "both", "match": "any",
                                                  "conditions": [{"field": "series_type", "op": "is", "value": "anime"},
@@ -130,6 +136,21 @@ with TestClient(app, base_url="http://localhost") as c:
     check(("mark_failed", 501) in mock_arr.calls, "blocklisted the original grab")
     s12 = slot(12)
     check(s12["status"] == "replacing" and s12["attempts"] == 1, "slot is replacing, attempt 1")
+
+    # the grabbed download gets stuck in Sonarr's queue (e.g. matched to the wrong episode)
+    mock_arr.QUEUE.append({"id": 77, "seriesId": 1, "episodeId": 12, "title": "Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE",
+                           "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importPending",
+                           "statusMessages": [{"title": "x", "messages": ["Episode 1x09 was not found in the grabbed release"]}]})
+    engine._stuck = {}
+    engine.job_check_queue()
+    check(slot(12)["status"] == "replacing", "stuck download gets a few minutes before Dubbarr steps in")
+    engine._stuck = {k: v - 600 for k, v in engine._stuck.items()}
+    mock_arr.calls.clear()
+    engine.job_check_queue()
+    check(("dequeue", 77, "true", "false", "true") in mock_arr.calls, "import-blocked download removed WITHOUT a Sonarr blocklist, no auto-redownload")
+    check(slot(12)["status"] == "missing" and engine.queue_size() >= 1, "slot goes back to missing and a retry is queued")
+    # put it back as if the next release was grabbed, so the rest of the test continues
+    db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE' WHERE slot_id=12")
 
     # new file arrives with English
     mock_arr.S["files"][104] = {"id": 104, "seriesId": 1, "seasonNumber": 1, "path": "/tv/Dan Da Dan/S01E02b.mkv",

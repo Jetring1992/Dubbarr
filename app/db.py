@@ -68,7 +68,8 @@ def conn():
             if col not in icols:
                 _conn.execute(f"ALTER TABLE items ADD COLUMN {col} {ddl}")
         scols = {r[1] for r in _conn.execute("PRAGMA table_info(slots)")}
-        for col, ddl in (("strip_state", "TEXT"), ("strip_file_id", "INTEGER"), ("added_at", "REAL"), ("subs", "TEXT")):
+        for col, ddl in (("strip_state", "TEXT"), ("strip_file_id", "INTEGER"), ("added_at", "REAL"), ("subs", "TEXT"),
+                         ("grabbed", "TEXT")):
             if col not in scols:
                 _conn.execute(f"ALTER TABLE slots ADD COLUMN {col} {ddl}")
         _conn.commit()
