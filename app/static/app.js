@@ -261,6 +261,26 @@
       if (!confirm("Make a new API key? Update the webhook URLs in Sonarr/Radarr afterwards.")) return;
       try { await api("/api/settings/regenerate-key"); location.reload(); } catch (err) { toast(err.message, true); }
     });
+    const dg = $("#run-diag");
+    if (dg) dg.addEventListener("click", async () => {
+      const box = $("#diag-out");
+      box.textContent = "Running… (Whisper can take up to a minute the first time)";
+      dg.disabled = true;
+      try {
+        const r = await api("/api/diagnostics");
+        box.replaceChildren(...r.checks.map((c) => {
+          const row = document.createElement("div");
+          row.className = "row"; row.style.padding = "4px 0"; row.style.alignItems = "flex-start";
+          const b = document.createElement("span");
+          b.className = "badge " + (c.ok ? "b-ok" : "b-miss"); b.textContent = c.ok ? "OK" : "Problem";
+          const t = document.createElement("span"); t.className = "t";
+          const n = document.createElement("span"); n.textContent = c.name;
+          const m = document.createElement("small"); m.textContent = c.msg; m.style.overflowWrap = "anywhere";
+          t.append(n, m); row.append(b, t); return row;
+        }));
+      } catch (err) { box.textContent = err.message; }
+      dg.disabled = false;
+    });
     const cr = $("#save-creds");
     if (cr) cr.addEventListener("click", async () => {
       try {

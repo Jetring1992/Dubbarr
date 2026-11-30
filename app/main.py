@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -697,6 +697,48 @@ async def api_regen(request: Request):
     import secrets as _s
     settings.set("api_key", _s.token_hex(16))
     return {"ok": True, "api_key": settings.get("api_key")}
+
+
+@app.post("/api/diagnostics")
+def api_diagnostics():
+    """Checks for the things that silently break detection: tools, Whisper, and whether media paths are reachable."""
+    import shutil
+    import subprocess
+    out = []
+
+    def add(name, ok, msg):
+        out.append({"name": name, "ok": ok, "msg": msg})
+
+    for tool in ("ffprobe", "ffmpeg"):
+        path = shutil.which(tool)
+        add(tool, bool(path), path or "not found in the container")
+    if lang.whisper_available():
+        ok, msg = lang.selftest()
+        add("Whisper", ok, msg)
+    else:
+        add("Whisper", False, "not installed in this image")
+    add("Whisper setting", bool(settings.get("whisper_enabled")), "on" if settings.get("whisper_enabled") else "off in Settings → Detection")
+    # media reachability, using real paths Sonarr/Radarr reported
+    samples = db.q("SELECT app, title, meta FROM items ORDER BY RANDOM() LIMIT 200")
+    checked = 0
+    for it in samples:
+        p = (db.jload(it["meta"], {}) or {}).get("path")
+        if not p:
+            continue
+        local = settings.map_path(p)
+        exists = os.path.isdir(local)
+        add(f"Media path ({it['title']})", exists,
+            f"Sonarr/Radarr path {p} → in Dubbarr {local}: " + ("found" if exists else
+            "NOT found. Mount your media at the same container path Sonarr uses, or add a path mapping."))
+        if exists:
+            writable = os.access(local, os.W_OK)
+            add("Media writable (only needed for stripping)", writable, "read/write" if writable else "read-only")
+        checked += 1
+        if checked >= 3:
+            break
+    if not checked:
+        add("Media path", False, "no library synced yet")
+    return {"checks": out}
 
 
 @app.post("/api/webhook/{app_name}")

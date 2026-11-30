@@ -11,6 +11,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 
 from . import languages, settings
 
@@ -201,7 +202,12 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     threshold = float(settings.get("whisper_threshold") or 0.7)
     unsure = False
     for t in unknown:
-        wlang, conf, _ = whisper_detect(local, t["index"])
+        try:
+            wlang, conf, _ = whisper_detect(local, t["index"])
+        except Exception as e:  # noqa: BLE001 - e.g. the model can't load: say so instead of failing silently
+            log.exception("whisper failed on %s", local)
+            return {"status": "review", "tracks": tracks,
+                    "detail": f"Whisper couldn't run ({e.__class__.__name__}: {str(e)[:160]}). See Settings → Diagnostics."}
         if wlang is None:
             unsure = True
             continue
@@ -218,3 +224,22 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     if unsure:
         return {"status": "review", "detail": "Whisper wasn't confident about an untagged track", "tracks": tracks}
     return {"status": "missing", "detail": f"No {want_name} audio ({summarize(tracks)})", "tracks": tracks}
+
+
+def selftest():
+    """Load the model and run it on a short generated clip. Returns (ok, message)."""
+    t0 = time.time()
+    try:
+        model = _load_model()
+    except Exception as e:  # noqa: BLE001
+        return False, f"model didn't load: {e.__class__.__name__}: {str(e)[:200]}"
+    t1 = time.time()
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = os.path.join(tmp, "t.wav")
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=3",
+                            "-ac", "1", "-ar", "16000", "-y", wav], check=True, timeout=60, capture_output=True)
+            model.transcribe(wav, language=None, beam_size=1)
+        except Exception as e:  # noqa: BLE001
+            return False, f"model loaded but couldn't run: {e.__class__.__name__}: {str(e)[:200]}"
+    return True, f"model '{settings.get('whisper_model')}' loaded in {t1 - t0:.1f}s, test clip in {time.time() - t1:.1f}s"

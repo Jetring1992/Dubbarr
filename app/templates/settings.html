@@ -138,6 +138,13 @@
     <div><button type="button" class="btn sm" id="regen-key" {{ 'disabled' if s.api_key_from_env }}>Regenerate API key</button></div>
   </section>
 
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
+    <h2>Diagnostics</h2>
+    <p class="sub" style="margin:0">Checks that ffprobe and Whisper work inside the container and that Dubbarr can reach your media at the paths Sonarr/Radarr report.</p>
+    <div><button type="button" class="btn sm" id="run-diag">Run checks</button></div>
+    <div id="diag-out" style="display:flex;flex-direction:column;gap:6px"></div>
+  </section>
+
   <div class="bar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0">
     <div class="right"><button type="submit" class="btn pri">Save settings</button></div>
   </div>
