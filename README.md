@@ -116,3 +116,7 @@ DUBBARR_CONFIG=./config uvicorn app.main:app --reload --port 6363
 ```
 
 Python 3.12 + FastAPI + SQLite. Background work runs on a single worker thread, so actions never race each other.
+
+## License
+
+Dubbarr is licensed under the [GNU General Public License v3.0](LICENSE), the same license as Sonarr and Radarr.

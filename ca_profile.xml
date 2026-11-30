@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Dubbarr checks the audio language of your Sonarr and Radarr files (English by default, or any of 30 languages) and replaces releases that are missing it. It is built for anime, where "Dual Audio" and "MULTi" releases often turn out to have no English track. Includes Whisper detection for untagged tracks, waiting for dubs, Sonarr-style search and interactive search, and optional stripping of unwanted audio and subtitle tracks. Report bugs and ask for help on GitHub issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/Jetring1992/dubbarr/main/unraid/dubbarr.png</Icon>
+</CommunityApplications>
