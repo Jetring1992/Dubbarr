@@ -167,6 +167,16 @@ with TestClient(app, base_url="http://localhost") as c:
     check(db.q1("SELECT lang_state FROM items WHERE item_id=1 AND app='sonarr'")["lang_state"] != "none", "'No file' doesn't change the show's color")
     mock_arr.S["episodes"] = [e for e in mock_arr.S["episodes"] if e["id"] not in (14, 15)]
     db.x("DELETE FROM slots WHERE slot_id IN (14, 15)")
+    # Sonarr linked our grab to a different episode: removed right away, no waiting
+    db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.DUAL-GroupK' WHERE slot_id=12")
+    mock_arr.QUEUE.append({"id": 78, "seriesId": 1, "episodeId": 999, "title": "Dan.Da.Dan.S01E02.1080p.DUAL-GroupK",
+                           "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importPending",
+                           "statusMessages": [{"title": "x", "messages": ["Episode 1x09 was not found in the grabbed release"]}]})
+    engine._stuck = {}
+    mock_arr.calls.clear()
+    engine.job_check_queue()
+    check(any(x[0] == "dequeue" and x[1] == 78 for x in mock_arr.calls) and slot(12)["status"] == "missing",
+          "download tied to the wrong episode is removed immediately and retried")
     # put it back as if the next release was grabbed, so the rest of the test continues
     db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE' WHERE slot_id=12")
 

@@ -884,6 +884,7 @@ class Engine:
                 if not stuck:
                     self._stuck.pop((app, r.get("id")), None)
                     continue
+                log.info("queue: %s is stuck (%s/%s)", r.get("title"), state, status)
                 for s in slots:
                     if app == "sonarr":
                         mine = r.get("episodeId") in (db.jload(s["episode_ids"], []) or []) or (
@@ -894,8 +895,12 @@ class Engine:
                         continue
                     if s["grabbed"] and r.get("title") and r.get("title") != s["grabbed"]:
                         continue  # some other download for this episode: not ours to touch
+                    wrong_ep = app == "sonarr" and r.get("episodeId") and \
+                        r.get("episodeId") not in (db.jload(s["episode_ids"], []) or [])
                     first = self._stuck.setdefault((app, r.get("id")), now())
-                    if now() - first < 240:  # give Sonarr a few minutes to sort it out itself
+                    # Sonarr tied our download to a different episode: it can never import, so act right away.
+                    # Otherwise give Sonarr a few minutes to sort it out itself.
+                    if not wrong_ep and now() - first < 240:
                         continue
                     msgs = [m for sm in (r.get("statusMessages") or []) for m in (sm.get("messages") or [])]
                     reason = msgs[0] if msgs else (r.get("errorMessage") or state)
