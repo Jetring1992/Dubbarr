@@ -156,6 +156,17 @@ with TestClient(app, base_url="http://localhost") as c:
     check(slot(12) and slot(12)["status"] == "missing" and slot(12)["detail"].startswith("No file"),
           "episode Dubbarr emptied stays listed as missing (not dropped)")
     mock_arr.S["episodes"][1]["episodeFileId"] = saved
+    # episodes that never had a file are listed as "No file"
+    mock_arr.S["episodes"].append({"id": 14, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 4, "episodeFileId": 0,
+                                   "airDateUtc": "2024-10-01T00:00:00Z"})
+    mock_arr.S["episodes"].append({"id": 15, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 5, "episodeFileId": 0,
+                                   "airDateUtc": "2099-01-01T00:00:00Z"})
+    engine.job_scan_item("sonarr", 1)
+    check(slot(14) and slot(14)["status"] == "nofile" and not slot(15), "aired episode without a file shows 'No file'; future ones don't")
+    check("No file" in c.get("/item/sonarr/1").text, "show page lists the episode without a file")
+    check(db.q1("SELECT lang_state FROM items WHERE item_id=1 AND app='sonarr'")["lang_state"] != "none", "'No file' doesn't change the show's color")
+    mock_arr.S["episodes"] = [e for e in mock_arr.S["episodes"] if e["id"] not in (14, 15)]
+    db.x("DELETE FROM slots WHERE slot_id IN (14, 15)")
     # put it back as if the next release was grabbed, so the rest of the test continues
     db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE' WHERE slot_id=12")
 

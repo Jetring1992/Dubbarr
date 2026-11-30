@@ -66,11 +66,12 @@
 
 {# ---------------- seasons from Dubbarr's checks (monitored) ---------------- #}
 {% for season, allrows in seasons.items() %}
-{% set rows = allrows|rejectattr('status','equalto','ignored')|list %}
+{% set rows = allrows|rejectattr('status','in',['ignored','nofile'])|list %}
+{% set nofile = allrows|selectattr('status','equalto','nofile')|list|length %}
 {% set bad = rows|rejectattr('status','equalto','ok')|list %}
 {% set unsure = rows|selectattr('status','in',['review','unscanned'])|list|length %}
 {% set ok = rows|length - bad|length %}
-{% set season_on = rows|length > 0 %}
+{% set season_on = (rows|length + nofile) > 0 %}
 {% set tries = bad|selectattr('status','in',['missing','waiting','review'])|map(attribute='slot_id')|join(',') %}
 {% set strippable = rows|selectattr('status','equalto','ok')|rejectattr('strip_state','equalto','done')|map(attribute='slot_id')|join(',') %}
 <details class="srow" {{ 'open' if bad or seasons|length == 1 }}>
@@ -79,7 +80,8 @@
     {% if app_name == 'sonarr' %}<button type="button" class="bm {{ 'on' if season_on }}" data-season-mon="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if season_on else 0 }}" aria-label="Monitor this season" title="{{ 'Monitored: click to stop' if season_on else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if season_on else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %}
     <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
     {% if rows %}<span class="cnt {{ 'r' if bad|length > unsure else ('y' if unsure else 'g') }}" title="Files with {{ flags.lang_name }} audio">{{ ok }} / {{ rows|length }}</span>
-    {% else %}<span class="cnt">Not monitored</span>{% endif %}
+    {% elif not nofile %}<span class="cnt">Not monitored</span>{% endif %}
+    {% if nofile %}<span class="sub" style="margin:0">{{ nofile }} without a file</span>{% endif %}
     <span class="srow-actions">
       {% if tries %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-ids="{{ tries }}">Try again ({{ tries.split(',')|length }})</button>{% endif %}
       {% if strippable and flags.strip %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-ids="{{ strippable }}">Strip season</button>{% endif %}
@@ -103,6 +105,7 @@
           {% if s.strip_state %}<div class="sub" style="font-family:inherit">Tracks: {{ {'done':'cleaned','dry_run':'dry run (see Activity)','skipped':'skipped (see Activity)','failed':'strip failed (see Activity)','restored':'original restored'}.get(s.strip_state, s.strip_state) }}</div>{% endif %}</td>
         <td style="white-space:nowrap">
           {% if s.status in ('missing','waiting','review') %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Try again</button>{% endif %}
+          {% if s.status == 'nofile' %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Search</button>{% endif %}
           {% if s.status == 'review' %}<button class="btn sm" data-act="accept" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Mark OK</button>{% endif %}
           {% if s.status == 'waiting' %}<button class="btn sm" data-act="stop" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Stop waiting</button>{% endif %}
           {% if s.status == 'ok' and s.strip_state != 'done' %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Strip</button>{% endif %}
@@ -121,16 +124,18 @@
 {% if not slots %}
 {% set pseasons = preview|groupby('season')|list|reverse|list %}
 {% for season, allrows in pseasons %}
-{% set rows = allrows|selectattr('mon')|list %}
+{% set rows = allrows|selectattr('mon')|rejectattr('nofile')|list %}
 {% set missing = rows|rejectattr('has_primary')|list|length %}
-{% set season_on = rows|length > 0 %}
+{% set nofile = allrows|selectattr('nofile')|list|length %}
+{% set season_on = allrows|selectattr('mon')|list|length > 0 %}
 <details class="srow" {{ 'open' if pseasons|length == 1 }}>
   <summary>
     <span class="chev" aria-hidden="true"></span>
     {% if app_name == 'sonarr' and season >= 0 %}<button type="button" class="bm {{ 'on' if season_on }}" data-season-mon="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if season_on else 0 }}" aria-label="Monitor this season" title="{{ 'Monitored: click to stop' if season_on else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if season_on else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %}
     <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else ('Unmatched files' if season < 0 else 'Season ' ~ season) }}{% else %}File{% endif %}</h2>
     {% if rows %}<span class="cnt {{ 'r' if missing else 'g' }}" title="Files with {{ flags.lang_name }} audio">{{ rows|length - missing }} / {{ rows|length }}</span>
-    {% else %}<span class="cnt">Not monitored</span>{% endif %}
+    {% elif not nofile %}<span class="cnt">Not monitored</span>{% endif %}
+    {% if nofile %}<span class="sub" style="margin:0">{{ nofile }} without a file</span>{% endif %}
   </summary>
   <div class="tablewrap">
   <table>
@@ -139,9 +144,9 @@
     {% for r in allrows %}
       <tr class="{{ 'dim' if not r.mon }}">
         <td class="mono" style="color:var(--muted);white-space:nowrap">{% if app_name == 'sonarr' and r.ep_ids %}<button type="button" class="bm {{ 'on' if r.mon }}" data-ep-mon="{{ r.ep_ids|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if r.mon else 0 }}" aria-label="Monitor this episode" title="{{ 'Monitored: click to stop' if r.mon else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if r.mon else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %} {{ r.label }}</td>
-        <td style="white-space:nowrap">{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}{% if r.source == 'sonarr' %} <span style="color:var(--dim)">(per Sonarr)</span>{% endif %}</span>{% endif %}</td>
+        <td style="white-space:nowrap">{% if r.nofile %}<span style="color:var(--dim)">—</span>{% else %}{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% endif %}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}{% if r.source == 'sonarr' %} <span style="color:var(--dim)">(per Sonarr)</span>{% endif %}</span>{% endif %}</td>
         <td style="white-space:nowrap">{{ langs_compact(r.subs, flags.primary, flags.secondary, 'none') }}</td>
-        <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{{ r.release }}</td>
+        <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{% if r.nofile %}<span class="badge b-off" style="font-family:inherit">No file</span>{% else %}{{ r.release }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>

@@ -19,7 +19,7 @@ log = logging.getLogger("dubbarr.engine")
 
 DAY = 86400
 BAD = ("missing", "review", "waiting", "replacing", "gave_up")
-PRIORITY = ["replacing", "missing", "review", "waiting", "gave_up", "ok", "unscanned", "ignored"]
+PRIORITY = ["replacing", "missing", "review", "waiting", "gave_up", "ok", "unscanned", "nofile", "ignored"]
 ACCEPTABLE_REJECTIONS = ("existing file", "not an upgrade", "meets cutoff", "already meets",
                          "equal or higher", "is not an upgrade")
 
@@ -365,6 +365,7 @@ class Engine:
         files = c.files(item_id)
         self._store_langs(app, item_id, files)
         current = {}
+        eps = []
         if app == "sonarr":
             eps = c.episodes(item_id)
             by_file = collections.defaultdict(list)
@@ -380,7 +381,7 @@ class Engine:
             for f in files[:1]:
                 current[item_id] = (f, [])
 
-        for slot_id, (f, feps) in current.items():
+        for slot_id, (f, feps) in list(current.items()):
             excluded = app == "sonarr" and not episode_monitored(
                 item, feps[0].get("seasonNumber") if feps else f.get("seasonNumber"), [e["id"] for e in feps])
             self._check_file(app, item, slot_id, f, feps, flags, force, excluded)
@@ -390,6 +391,33 @@ class Engine:
             db.log("info", f"Re-checked {item['title']}",
                    f"{len(rows)} files: {cnt.get('ok', 0)} with {flags['lang_name']}, {cnt.get('missing', 0)} missing, "
                    f"{cnt.get('waiting', 0)} waiting for dub, {cnt.get('review', 0)} need review.", app, item_id)
+
+        # episodes (or the movie) without any file: list them as "No file" so nothing silently disappears
+        with_file = {e["id"] for f, feps in current.values() for e in feps}
+        no_file = []
+        if app == "sonarr":
+            for e in eps:
+                aired = e.get("airDateUtc") and str(e["airDateUtc"]) <= datetime.utcnow().isoformat()
+                if not e.get("episodeFileId") and e["id"] not in with_file and aired:
+                    no_file.append(e)
+        elif not files:
+            no_file.append(None)
+        for e in no_file:
+            sid = e["id"] if e else item_id
+            prev = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, sid))
+            if prev and prev["status"] in ("replacing", "missing", "waiting", "gave_up") and prev["file_id"] is None:
+                continue  # Dubbarr is already working on it (handled below)
+            season = e.get("seasonNumber") if e else None
+            excluded = app == "sonarr" and not episode_monitored(item, season, [sid])
+            row = dict(app=app, slot_id=sid, item_id=item_id, label=_ep_label([e]) if e else "Movie", season=season,
+                       episode_ids=json.dumps([sid]), file_id=None, path="", release="", release_group="",
+                       langs_raw="", tracks="[]", status="ignored" if excluded else "nofile",
+                       detail="Not monitored" if excluded else "No file found",
+                       attempts=prev["attempts"] if prev else 0, waiting_since=None, next_check=None,
+                       replacing_since=None, last_scan=now(), updated_at=now(), strip_state=None, strip_file_id=None,
+                       added_at=None, subs="[]", grabbed=None)
+            db.x(f"INSERT OR REPLACE INTO slots ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+            current.setdefault(sid, None)
 
         # slots whose file is gone
         for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=?", (app, item_id)):
@@ -534,7 +562,7 @@ class Engine:
 
     def _refresh_item(self, app, item_id):
         slots = db.q("SELECT status, tracks FROM slots WHERE app=? AND item_id=?", (app, item_id))
-        statuses = {s["status"] for s in slots} - ({"ignored"} if len({s["status"] for s in slots}) > 1 else set())
+        statuses = {s["status"] for s in slots} - ({"ignored", "nofile"} if len({s["status"] for s in slots} - {"ignored", "nofile"}) else set())
         status = next((p for p in PRIORITY if p in statuses), "unscanned")
         labels = []
         for s in slots:
@@ -543,7 +571,7 @@ class Engine:
                 if lab not in labels:
                     labels.append(lab)
         colour = {"ok": "green", "review": "yellow", "unscanned": "yellow"}
-        states = [colour.get(s["status"], "red") for s in slots if s["status"] != "ignored"]
+        states = [colour.get(s["status"], "red") for s in slots if s["status"] not in ("ignored", "nofile")]
         state = "red" if "red" in states else "yellow" if "yellow" in states else "green" if states else None
         db.x("UPDATE items SET status=?, file_count=?, audio_summary=?, last_scan=? WHERE app=? AND item_id=?",
              (status, len(slots), " · ".join(labels[:5]), now(), app, item_id))
@@ -682,13 +710,13 @@ class Engine:
         slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
         if not slot:
             return
-        allowed = ("missing", "waiting", "review", "gave_up") if manual else ("missing", "waiting")
+        allowed = ("missing", "waiting", "review", "gave_up", "nofile") if manual else ("missing", "waiting")
         if slot["status"] not in allowed:
             return
         # in dry run, don't re-search the indexers for the same slot more than once a day
         if not manual and (slot["detail"] or "").startswith("Dry run") and now() - (slot["updated_at"] or 0) < DAY:
             return
-        if slot["status"] == "review" or not (db.jload(slot["tracks"], []) or []):
+        if slot["status"] != "nofile" and (slot["status"] == "review" or not (db.jload(slot["tracks"], []) or [])):
             # language never confirmed: check the file again (ffprobe + Whisper) before searching for replacements
             self.job_scan_item(app, slot["item_id"], True, quiet=True)
             slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))

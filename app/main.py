@@ -16,7 +16,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.6.1"
+__version__ = "1.6.2"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -46,6 +46,7 @@ STATUS = {
     "gave_up": ("Gave up", "gave"),
     "unscanned": ("Not scanned", "off"),
     "ignored": ("Not monitored", "off"),
+    "nofile": ("No file", "off"),
 }
 
 
@@ -353,9 +354,17 @@ def item_page(request: Request, app_name: str, item_id: int):
             files = c.files(item_id)
             if app_name == "sonarr":
                 eps = {}
-                for e in c.episodes(item_id):
+                all_eps = c.episodes(item_id)
+                for e in all_eps:
                     if e.get("episodeFileId"):
                         eps.setdefault(e["episodeFileId"], []).append(e)
+                now_iso = datetime.utcnow().isoformat()
+                for e in all_eps:
+                    if not e.get("episodeFileId") and e.get("airDateUtc") and str(e["airDateUtc"]) <= now_iso:
+                        preview.append({"label": f"S{e.get('seasonNumber', 0):02d}E{e.get('episodeNumber', 0):02d}",
+                                        "season": e.get("seasonNumber", 0), "ep_ids": [e["id"]], "source": "sonarr",
+                                        "mon": engine_mod.episode_monitored(item, e.get("seasonNumber", 0), [e["id"]]),
+                                        "audio": [], "subs": [], "release": "", "has_primary": True, "nofile": True})
             for f in files:
                 mi = f.get("mediaInfo") or {}
                 a = [languages.canonical(x) for x in lang.parse_api_languages(mi.get("audioLanguages") or "")]
