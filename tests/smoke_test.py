@@ -113,6 +113,7 @@ with TestClient(app, base_url="http://localhost") as c:
     from app.engine import engine as _e
     cands = [r["title"] for r in _e._candidates("sonarr", __import__("app.arr", fromlist=["client"]).client("sonarr"),
                                                   slot(12), [slot(12)], ["eng"])]
+    check(not any("GroupW" in t for t in cands), "release Sonarr mapped to a different episode is never picked")
     check(not any("FW" in t for t in cands), "French-group MULTi skipped even with a high score")
     check(not any("MULTi-SUB" in t for t in cands), "MULTi-SUB (subtitles only) isn't a candidate")
     check(cands and "ENG.Dub" in cands[0] and "Dual.Audio-GroupC" in cands[1], f"order: ENG > Dual Audio ({cands})")

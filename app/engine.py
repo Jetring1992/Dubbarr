@@ -579,10 +579,35 @@ class Engine:
             "SELECT name FROM groups WHERE claimed_failed>=2 AND failed>passed")}
         good = []
         why = self.last_search = {"total": len(releases), "no_lang_words": 0, "blocked": 0, "rejected": [], "skipped": []}
+        # which episodes we need, so a release Sonarr mapped to a different episode is never grabbed
+        want_ids = set(db.jload(slot["episode_ids"], []) or []) if app == "sonarr" else set()
+        for s2 in group_slots:
+            if app == "sonarr":
+                want_ids |= set(db.jload(s2["episode_ids"], []) or [])
+        want_nums = set()
+        if app == "sonarr" and want_ids:
+            try:
+                want_nums = {(e.get("seasonNumber"), e.get("episodeNumber")) for e in c.episodes(slot["item_id"])
+                             if e.get("id") in want_ids}
+            except arr.ArrError:
+                want_nums = set()
         for r in releases:
             title = r.get("title") or ""
             if not title:
                 continue
+            if app == "sonarr" and want_ids:
+                mapped_ids = {m.get("id") for m in (r.get("mappedEpisodeInfo") or []) if m.get("id")}
+                mapped_nums = {(r.get("mappedSeasonNumber"), n) for n in (r.get("mappedEpisodeNumbers") or [])}
+                if r.get("fullSeason") and len(group_slots) > 1:
+                    pass  # season pack for a group: Sonarr maps the whole season
+                elif mapped_ids and not want_ids & mapped_ids:
+                    why["skipped"].append(f"{title} — Sonarr matched it to a different episode")
+                    continue
+                elif not mapped_ids and mapped_nums and want_nums and not want_nums & mapped_nums:
+                    s_, e_ = sorted(mapped_nums)[0]
+                    why["skipped"].append(f"{title} — Sonarr matched it to {s_}x{e_:02d}" if isinstance(e_, int) else
+                                          f"{title} — Sonarr matched it to a different episode")
+                    continue
             if title in blocked:
                 why["blocked"] += 1
                 continue
