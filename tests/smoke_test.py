@@ -110,6 +110,12 @@ with TestClient(app, base_url="http://localhost") as c:
     destructive = [x for x in mock_arr.calls if x[0] in ("delete_episodefile", "grab", "mark_failed")]
     check(not destructive and slot(12)["detail"].startswith("Dry run"), "dry run only logs")
     check("GroupE" in slot(12)["detail"], "prefers the explicit ENG Dub release")
+    from app.engine import engine as _e
+    cands = [r["title"] for r in _e._candidates("sonarr", __import__("app.arr", fromlist=["client"]).client("sonarr"),
+                                                  slot(12), [slot(12)], ["eng"])]
+    check(not any("FW" in t for t in cands), "French-group MULTi skipped even with a high score")
+    check(not any("MULTi-SUB" in t for t in cands), "MULTi-SUB (subtitles only) isn't a candidate")
+    check(cands and "ENG.Dub" in cands[0] and "Dual.Audio-GroupC" in cands[1], f"order: ENG > Dual Audio ({cands})")
 
     # ---- live replace
     settings.set("dry_run", False)

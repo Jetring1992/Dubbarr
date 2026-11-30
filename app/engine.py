@@ -558,6 +558,8 @@ class Engine:
             releases = c.releases(episodeId=(db.jload(slot["episode_ids"], []) or [slot["slot_id"]])[0])
         else:
             releases = c.releases(movieId=slot["item_id"])
+        bad_groups = {g["name"].lower() for g in db.q(
+            "SELECT name FROM groups WHERE claimed_failed>=2 AND failed>passed")}
         good = []
         for r in releases:
             title = r.get("title") or ""
@@ -565,11 +567,28 @@ class Engine:
                 continue
             if r.get("rejected") and not all(_rejection_ok(x) for x in _rejections(r)):
                 continue
+            # tier 3: names the language (ENG, English, Dub...); 2: Dual Audio; 1: MULTi
+            if explicit.search(title):
+                tier = 3
+            elif languages.DUAL_RX.search(title):
+                tier = 2
+            elif languages.MULTI_ONLY_RX.search(title):
+                tier = 1
+            else:
+                continue
+            if tier < 3:
+                grp = (r.get("releaseGroup") or (title.rsplit("-", 1)[-1] if "-" in title else "")).strip().lower()
+                if "fre" not in wanted and (languages.FRENCH_MARK_RX.search(title) or
+                                            (tier == 1 and grp in languages.FRENCH_GROUPS)):
+                    continue  # French MULTi: French + original language, usually no English
+                if grp and grp in bad_groups:
+                    continue  # this group's Dual Audio/MULTi releases keep turning out without the language
+            r["_tier"] = tier
             good.append(r)
         pack = len(group_slots) > 1
         good.sort(key=lambda r: (
+            r["_tier"],
             1 if (pack and r.get("fullSeason")) else 0,
-            1 if explicit.search(r.get("title") or "") else 0,
             r.get("customFormatScore") or 0,
             r.get("qualityWeight") or 0,
             r.get("seeders") or 0,
