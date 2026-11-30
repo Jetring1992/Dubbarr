@@ -445,8 +445,11 @@ class Engine:
         title = item["title"]
 
         # name says English (e.g. "[English Dub]") but the tags don't: listen before calling it missing
-        if status == "missing" and new_file and languages.release_rx(flags["languages"], include_multi=False).search(
-                f.get("sceneName") or f.get("relativePath") or ""):
+        orig = languages.canonical((db.jload(item.get("meta"), {}) or {}).get("original_language") or "")
+        suspicious = (languages.release_rx(flags["languages"], include_multi=False).search(
+            f.get("sceneName") or f.get("relativePath") or "") or orig in flags["languages"])
+        if status == "missing" and new_file and suspicious:
+            # name says English, or the show is originally English: the tag is probably wrong, so listen first
             hit = lang.verify_mislabeled(f.get("path"), flags["languages"])
             if hit:
                 code, conf, idx, tagged = hit
