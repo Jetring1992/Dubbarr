@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -732,7 +732,8 @@ def api_diagnostics():
             "NOT found. Mount your media at the same container path Sonarr uses, or add a path mapping."))
         if exists:
             writable = os.access(local, os.W_OK)
-            add("Media writable (only needed for stripping)", writable, "read/write" if writable else "read-only")
+            add("Media access", True, "read/write (stripping can work)" if writable else
+                "read-only. That's fine; only track stripping needs read/write")
         checked += 1
         if checked >= 3:
             break
