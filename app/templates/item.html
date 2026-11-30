@@ -19,7 +19,8 @@
         <div class="hero-actions">
           <a class="icon-btn" href="/{{ 'series' if app_name == 'sonarr' else 'movies' }}" aria-label="Back to the list" title="Back">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></a>
-          <button class="btn pri" data-act="rescan" data-app="{{ app_name }}" data-id="{{ item.item_id }}">Re-check files</button>
+          {% if item.monitored %}<button class="btn pri" data-act="rescan" data-app="{{ app_name }}" data-id="{{ item.item_id }}">Re-check files</button>
+          {% else %}<button class="btn pri" data-act="probe" data-app="{{ app_name }}" data-id="{{ item.item_id }}" title="Read-only: reads the audio of files without a confirmed {{ flags.lang_name }} track (Whisper for untagged ones). Nothing is changed.">Check languages</button>{% endif %}
         </div>
       </div>
       <div class="hero-facts">
@@ -58,8 +59,8 @@
 {% set unsure_rows = preview|selectattr('mon')|rejectattr('has_primary')|selectattr('source','equalto','sonarr')|list|length %}
 <div class="bar" style="gap:12px">
   <div class="sub" style="flex:1;min-width:240px">Not monitored in Dubbarr: this is a read-only view of what's on disk. Nothing gets changed until you click the bookmark to monitor it.
-  {% if unsure_rows %}Languages marked <i>per Sonarr</i> come from Sonarr's info, which can miss tracks; <b>Check files</b> reads the {{ unsure_rows }} file{{ 's' if unsure_rows != 1 }} itself (still read-only).{% endif %}</div>
-  {% if unsure_rows %}<button class="btn acc" data-act="probe" data-app="{{ app_name }}" data-id="{{ item.item_id }}">Check files</button>{% endif %}
+  {% if unsure_rows %}Languages marked <i>per Sonarr</i> come from Sonarr's info, which can miss tracks; <b>Check languages</b> (top) reads the {{ unsure_rows }} file{{ 's' if unsure_rows != 1 }} itself (still read-only).{% endif %}</div>
+
 </div>
 {% endif %}
 {% if preview_error %}<div class="card empty">{{ preview_error }}</div>{% endif %}

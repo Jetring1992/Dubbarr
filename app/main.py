@@ -16,7 +16,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -310,7 +310,8 @@ def library(request, app_name, page_title):
     if not request.query_params.get("view") and request.cookies.get("dubbarr_view") == "posters":
         view = "posters"
     states = {k: sum(1 for i in items if i.get("lang_state") == k) for k in ("green", "yellow", "red")}
-    resp = render(request, "library.html", view=view, states=states, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
+    unknown_unmon = db.q1("SELECT COUNT(*) n FROM items WHERE app=? AND monitored=0 AND lang_state='yellow'", (app_name,))["n"]
+    resp = render(request, "library.html", view=view, states=states, unknown_unmon=unknown_unmon, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
                   total=view_total, stats=stats, q=q, status=status, show=show, flt=flt,
                   filter_list=[f for f in filters.all_filters() if f["app"] in ("both", app_name)])
     if request.query_params.get("view"):
@@ -626,6 +627,18 @@ async def api_probe(request: Request):
     for i in ids:
         engine.enqueue("probe_item", a, i)
     return {"ok": True}
+
+
+@app.post("/api/items/probe-unknown")
+async def api_probe_unknown(request: Request):
+    """Check languages (read-only) for every unmonitored show/movie whose audio language is unknown (yellow)."""
+    a = request.query_params.get("app")
+    if a not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    rows = db.q("SELECT item_id FROM items WHERE app=? AND monitored=0 AND lang_state='yellow'", (a,))
+    for r in rows:
+        engine.enqueue("probe_item", a, r["item_id"])
+    return {"ok": True, "count": len(rows)}
 
 
 @app.post("/api/strips/{strip_id}/restore")

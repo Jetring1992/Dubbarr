@@ -23,6 +23,7 @@
       <a class="btn sm {{ 'acc' if view == 'posters' }}" href="?view=posters{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Posters</a>
       <a class="btn sm {{ 'acc' if view == 'table' }}" href="?view=table{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Table</a>
     </div>
+    {% if unknown_unmon %}<button class="btn acc" data-post="/api/items/probe-unknown?app={{ app_name }}" data-confirm="Check the audio language of {{ unknown_unmon }} unmonitored {{ 'show' if app_name == 'sonarr' else 'movie' }}{{ 's' if unknown_unmon != 1 }} with unknown audio? Read-only: nothing is changed or replaced. Whisper can take a while." data-done="Checking languages: results show up as each one finishes" title="Read-only check of unmonitored items with unknown audio (yellow)">Check unknown ({{ unknown_unmon }})</button>{% endif %}
     <button class="btn pri" data-post="/api/scan" data-done="Full scan queued">Scan monitored</button>
   </div>
 </div>
@@ -55,7 +56,7 @@
   <button class="btn sm" data-bulk="unmonitor" data-app="{{ app_name }}">Unmonitor</button>
   <button class="btn sm" data-bulk="scan" data-app="{{ app_name }}">Scan now</button>
   <button class="btn sm" data-bulk="rescan" data-app="{{ app_name }}">Re-check all files</button>
-  <button class="btn sm" data-bulk="probe" data-app="{{ app_name }}">Check files on disk</button>
+  <button class="btn sm" data-bulk="probe" data-app="{{ app_name }}" title="Read-only: reads the files' audio (Whisper for untagged tracks)">Check languages</button>
   <button class="btn sm" data-bulk="stripitems" data-app="{{ app_name }}">Strip extra tracks</button>
   <span style="margin-left:auto;font-size:12px;color:#9fb3ad">{% if flt %}Filter “{{ flt.name }}” · {% endif %}{{ items|length }} of {{ total }} shown</span>
 </div>

@@ -435,6 +435,8 @@ with TestClient(app, base_url="http://localhost") as c:
         check(r.status_code == 200, f"page {p} renders")
     check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")
     check('data-search=' in c.get("/item/sonarr/1").text, "episode rows have a search button")
+    r = c.post("/api/items/probe-unknown?app=sonarr", headers=h, json={})
+    check(r.status_code == 200 and "count" in r.json(), "check unknown queues read-only checks")
 
     # ---- webhook
     r = c.post(f"/api/webhook/sonarr?apikey={key}", json={"eventType": "Download", "series": {"id": 1}})
