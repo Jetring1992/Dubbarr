@@ -105,7 +105,7 @@
           {% if s.strip_state %}<div class="sub" style="font-family:inherit">Tracks: {{ {'done':'cleaned','dry_run':'dry run (see Activity)','skipped':'skipped (see Activity)','failed':'strip failed (see Activity)','restored':'original restored'}.get(s.strip_state, s.strip_state) }}</div>{% endif %}</td>
         <td style="white-space:nowrap">
           {% if s.status in ('missing','waiting','review') %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Try again</button>{% endif %}
-          {% if s.status == 'nofile' %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Search</button>{% endif %}
+          {% if s.status != 'replacing' %}<button type="button" class="ico" data-search="{{ (s.episode_ids|jload)|join(',') if app_name == 'sonarr' else '' }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="{{ s.label if app_name == 'sonarr' else item.title }}" title="Search for a new release" aria-label="Search for a new release"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>{% endif %}
           {% if s.status == 'review' %}<button class="btn sm" data-act="accept" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Mark OK</button>{% endif %}
           {% if s.status == 'waiting' %}<button class="btn sm" data-act="stop" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Stop waiting</button>{% endif %}
           {% if s.status == 'ok' and s.strip_state != 'done' %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Strip</button>{% endif %}
@@ -139,7 +139,7 @@
   </summary>
   <div class="tablewrap">
   <table>
-    <thead><tr><th>{{ '#' if app_name == 'sonarr' else '' }}</th><th>Audio</th><th>Subtitles</th><th>Release</th></tr></thead>
+    <thead><tr><th>{{ '#' if app_name == 'sonarr' else '' }}</th><th>Audio</th><th>Subtitles</th><th>Release</th><th></th></tr></thead>
     <tbody>
     {% for r in allrows %}
       <tr class="{{ 'dim' if not r.mon }}">
@@ -147,6 +147,7 @@
         <td style="white-space:nowrap">{% if r.nofile %}<span style="color:var(--dim)">—</span>{% else %}{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% endif %}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}{% if r.source == 'sonarr' %} <span style="color:var(--dim)">(per Sonarr)</span>{% endif %}</span>{% endif %}</td>
         <td style="white-space:nowrap">{{ langs_compact(r.subs, flags.primary, flags.secondary, 'none') }}</td>
         <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{% if r.nofile %}<span class="badge b-off" style="font-family:inherit">No file</span>{% else %}{{ r.release }}{% endif %}</td>
+        <td>{% if app_name != 'sonarr' or r.ep_ids %}<button type="button" class="ico" data-search="{{ r.ep_ids|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="{{ r.label if app_name == 'sonarr' else item.title }}" title="Search for a new release" aria-label="Search for a new release"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>

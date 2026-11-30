@@ -166,3 +166,5 @@ tr.dim td{opacity:.55}tr.dim td:first-child{opacity:1}
 .err{color:#ffb4b4;font-size:13px}
 details summary{cursor:pointer;color:var(--muted)}
 @media (max-width:700px){.main{padding:16px}.cond{grid-template-columns:1fr 1fr}}
+.ico{background:none;border:0;color:var(--muted);padding:6px;border-radius:6px;cursor:pointer;display:inline-flex;vertical-align:middle}
+.ico:hover{color:var(--accent,#35c6a0);background:rgba(255,255,255,.06)}

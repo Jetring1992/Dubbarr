@@ -413,6 +413,19 @@ with TestClient(app, base_url="http://localhost") as c:
     engine.job_try("sonarr", 11, True, True)
     check(slot(11)["status"] == "ok" and not [x for x in mock_arr.calls if x[0] in ("delete_episodefile", "grab")],
           "Try again hears English on the JPN-tagged track and keeps the file")
+    # magnifying glass: forced search on a file Dubbarr thinks is fine, even with the hourly cap used up
+    eps11 = tuple(db.jload(slot(11)["episode_ids"], []))
+    settings.set("max_actions_per_hour", 0)
+    mock_arr.calls.clear()
+    engine.job_force_search("sonarr", 1, eps11)
+    check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%manual search%'") is not None and
+          (any(x[0] == "grab" for x in mock_arr.calls) or db.q1("SELECT 1 FROM activity WHERE title LIKE '%no other release%' OR title LIKE '%waiting for dub%'")),
+          "magnifying glass searches regardless of status and hourly cap")
+    settings.set("max_actions_per_hour", 5)
+    r = c.post("/api/items/search", headers=h, json={"app": "sonarr", "item_id": 1, "episode_ids": list(eps11)})
+    check(r.status_code == 200, "search API accepts an episode")
+    check(c.post("/api/items/search", headers=h, json={"app": "sonarr", "item_id": 1}).status_code == 400,
+          "search API needs an episode for shows")
     settings.set("dry_run", True)
 
     # ---- pages render
@@ -421,6 +434,7 @@ with TestClient(app, base_url="http://localhost") as c:
         r = c.get(p)
         check(r.status_code == 200, f"page {p} renders")
     check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")
+    check('data-search=' in c.get("/item/sonarr/1").text, "episode rows have a search button")
 
     # ---- webhook
     r = c.post(f"/api/webhook/sonarr?apikey={key}", json={"eventType": "Download", "series": {"id": 1}})

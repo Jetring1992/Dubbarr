@@ -73,6 +73,11 @@ def _rejection_ok(text):
     return any(p in t for p in ACCEPTABLE_REJECTIONS)
 
 
+def _in_flight(app, item_id):
+    """A manual search is replacing a file here: keep checking this item even if it isn't monitored."""
+    return bool(db.q1("SELECT 1 FROM slots WHERE app=? AND item_id=? AND status='replacing'", (app, item_id)))
+
+
 def _norm(t):
     return re.sub(r"[^a-z0-9]", "", (t or "").lower())
 
@@ -159,7 +164,7 @@ class Engine:
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
-    URGENT = ("try", "check_queue", "reset", "accept", "stop_waiting", "restore")
+    URGENT = ("try", "force_search", "check_queue", "reset", "accept", "stop_waiting", "restore")
 
     def enqueue(self, *job):
         with self.pending_lock:
@@ -238,7 +243,8 @@ class Engine:
         for app in arr.configured_apps():
             self.job_sync(app)
             failed = 0
-            for it in db.q("SELECT item_id FROM items WHERE app=? AND monitored=1", (app,)):
+            for it in db.q("SELECT item_id FROM items WHERE app=? AND (monitored=1 OR item_id IN "
+                           "(SELECT item_id FROM slots WHERE app=? AND status='replacing'))", (app, app)):
                 try:  # one broken show must not stop the rest
                     self.job_scan_item(app, it["item_id"])
                 except arr.ArrError as e:
@@ -368,7 +374,7 @@ class Engine:
         if not known:
             self.job_sync(app)
         item = db.q1("SELECT monitored FROM items WHERE app=? AND item_id=?", (app, item_id))
-        if item and item["monitored"]:
+        if item and (item["monitored"] or _in_flight(app, item_id)):
             self.job_scan_item(app, item_id)
         elif item:
             self.job_survey(app, item_id)
@@ -378,7 +384,7 @@ class Engine:
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
         if not item:
             return
-        if not item["monitored"] and not force:
+        if not item["monitored"] and not force and not _in_flight(app, item_id):
             return  # unmonitored since this was queued
         flags = filters.item_flags(item)
         files = c.files(item_id)
@@ -460,7 +466,7 @@ class Engine:
 
         self._refresh_item(app, item_id)
 
-        if flags["auto_replace"]:
+        if flags["auto_replace"] and item["monitored"]:
             for s in db.q("SELECT slot_id FROM slots WHERE app=? AND item_id=? AND status='missing'", (app, item_id)):
                 self.job_try(app, s["slot_id"], True, False)
 
@@ -724,18 +730,23 @@ class Engine:
         step = 7 * DAY if now() - since < weekly else 30 * DAY
         return since, now() + step
 
-    def job_try(self, app, slot_id, act=True, manual=True):
-        """Look for a release in the wanted language; replace the file if one exists, otherwise wait for the dub."""
+    def job_try(self, app, slot_id, act=True, manual=True, force=False):
+        """Look for a release in the wanted language; replace the file if one exists, otherwise wait for the dub.
+        force: the user hit the magnifying glass on this episode: search and replace no matter what Dubbarr thinks
+        of the current file, monitored or not, ignoring the try limit and the hourly cap."""
         slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
         if not slot:
             return
         allowed = ("missing", "waiting", "review", "gave_up", "nofile") if manual else ("missing", "waiting")
-        if slot["status"] not in allowed:
+        if force:
+            if slot["status"] == "replacing":
+                return
+        elif slot["status"] not in allowed:
             return
         # in dry run, don't re-search the indexers for the same slot more than once a day
         if not manual and (slot["detail"] or "").startswith("Dry run") and now() - (slot["updated_at"] or 0) < DAY:
             return
-        if slot["status"] != "nofile" and (slot["status"] == "review" or not (db.jload(slot["tracks"], []) or [])):
+        if not force and slot["status"] != "nofile" and (slot["status"] == "review" or not (db.jload(slot["tracks"], []) or [])):
             # language never confirmed: check the file again (ffprobe + Whisper) before searching for replacements
             self.job_scan_item(app, slot["item_id"], True, quiet=True)
             slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
@@ -748,13 +759,13 @@ class Engine:
         flags = filters.item_flags(item)
         ln = flags["lang_name"]
         max_attempts = int(settings.get("max_attempts") or 3)
-        if slot["attempts"] >= max_attempts:
+        if slot["attempts"] >= max_attempts and not force:
             if slot["status"] != "gave_up":
                 self._set(slot, status="gave_up", detail=f"Tried {slot['attempts']} releases without {ln}")
                 db.log("gave_up", f"{name}: gave up", f"{slot['attempts']} replacements failed.", app, slot["item_id"], slot_id)
                 notify.send("gave_up", f"Gave up on {name}", f"Tried {slot['attempts']} releases, none had {ln}. Reset it in Dubbarr to try again.")
             return
-        if act and not self._budget_ok():
+        if act and not force and not self._budget_ok():
             db.log("info", f"{name}: waiting for the hourly limit", "Max replacements per hour reached; will retry next scan.",
                    app, slot["item_id"], slot_id)
             return
@@ -771,13 +782,19 @@ class Engine:
                     group.append(s)
 
         # Last safety check before anything is deleted: is a track tagged e.g. Japanese actually the English dub?
-        if act and slot["status"] in ("missing", "review"):
+        if act and not force and slot["status"] in ("missing", "review"):
             hit = lang.verify_mislabeled(slot["path"], flags["languages"])
             if hit:
                 code, conf, idx, tagged = hit
                 self._mark_mislabeled(slot, code, conf, idx, tagged, name)
                 return
         cands = self._candidates(app, c, slot, group, flags["languages"])
+        if not cands and force and slot["status"] in ("ok", "ignored"):
+            w = getattr(self, "last_search", {}) or {}
+            db.log("info", f"{name}: no other release found",
+                   f"Indexers returned {w.get('total', 0)} release(s), none with {ln} that hasn't been tried. "
+                   "Kept the current file.", app, slot["item_id"], slot_id)
+            return
         if not cands:
             for s in group:
                 since, nxt = self._schedule_wait(s)
@@ -952,6 +969,27 @@ class Engine:
                               detail=f"Last download couldn't be imported ({reason[:120]}); trying the next release")
                     self.enqueue("try", app, s["slot_id"], True, False)
                     break
+
+    def job_force_search(self, app, item_id, ep_ids):
+        """Magnifying glass on one episode (or the movie): read the show's files, then search and replace that one."""
+        self.job_scan_item(app, item_id, True, quiet=True)
+        want = set(ep_ids or [])
+        slot = None
+        for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=?", (app, item_id)):
+            if app == "radarr" or set(db.jload(s["episode_ids"], []) or [s["slot_id"]]) & want:
+                slot = s
+                break
+        name = item_title(app, item_id)
+        if not slot:
+            db.log("warn", f"{name}: couldn't search", "That episode isn't in Sonarr's list any more.", app, item_id)
+            return
+        if slot["status"] == "replacing":
+            db.log("info", f"{name} {slot['label']}: already replacing", "A replacement is already downloading.",
+                   app, item_id, slot["slot_id"])
+            return
+        db.log("info", f"{name} {slot['label'] if app == 'sonarr' else ''}: manual search".replace("  ", " "),
+               "Searching for a release with the right language.", app, item_id, slot["slot_id"])
+        self.job_try(app, slot["slot_id"], True, True, force=True)
 
     def job_waiting_checks(self):
         due = db.q("SELECT * FROM slots WHERE status='waiting' AND (next_check IS NULL OR next_check<=?) LIMIT 20", (now(),))

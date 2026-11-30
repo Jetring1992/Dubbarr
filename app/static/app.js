@@ -140,6 +140,18 @@
       } catch (err) { toast(err.message, true); }
       return;
     }
+    const fs = e.target.closest("[data-search]");
+    if (fs) {
+      e.preventDefault();
+      if (!confirm("Search for a new release of " + fs.dataset.label + "?\n\nIf one with the right language is found, the current file is deleted and replaced.")) return;
+      try {
+        await api("/api/items/search", { app: fs.dataset.app, item_id: fs.dataset.item,
+                                         episode_ids: fs.dataset.search ? fs.dataset.search.split(",") : [] });
+        toast("Searching " + fs.dataset.label + ": see Activity");
+        setTimeout(() => location.reload(), 2500);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
     const mb = e.target.closest("[data-monitor]");
     if (mb) {
       e.preventDefault();
