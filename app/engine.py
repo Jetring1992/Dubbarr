@@ -301,7 +301,7 @@ class Engine:
         elif item:
             self.job_survey(app, item_id)
 
-    def job_scan_item(self, app, item_id, force=False):
+    def job_scan_item(self, app, item_id, force=False, quiet=False):
         c = arr.client(app)
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
         if not item:
@@ -327,6 +327,12 @@ class Engine:
 
         for slot_id, (f, feps) in current.items():
             self._check_file(app, item, slot_id, f, feps, flags, force)
+        if force and not quiet:
+            rows = db.q("SELECT status FROM slots WHERE app=? AND item_id=?", (app, item_id))
+            cnt = collections.Counter(r["status"] for r in rows)
+            db.log("info", f"Re-checked {item['title']}",
+                   f"{len(rows)} files: {cnt.get('ok', 0)} with {flags['lang_name']}, {cnt.get('missing', 0)} missing, "
+                   f"{cnt.get('waiting', 0)} waiting for dub, {cnt.get('review', 0)} need review.", app, item_id)
 
         # slots whose file is gone
         for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=?", (app, item_id)):
@@ -516,6 +522,13 @@ class Engine:
         # in dry run, don't re-search the indexers for the same slot more than once a day
         if not manual and (slot["detail"] or "").startswith("Dry run") and now() - (slot["updated_at"] or 0) < DAY:
             return
+        if slot["status"] == "review" or not (db.jload(slot["tracks"], []) or []):
+            # language never confirmed: check the file again (ffprobe + Whisper) before searching for replacements
+            self.job_scan_item(app, slot["item_id"], True, quiet=True)
+            slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+            # still unsure after the re-check: a manual Try again goes on to search anyway
+            if not slot or (slot["status"] not in ("missing", "waiting") and not (manual and slot["status"] == "review")):
+                return
         title = item_title(app, slot["item_id"])
         name = f"{title} {slot['label'] if app == 'sonarr' else ''}".strip()
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, slot["item_id"])) or {"app": app}

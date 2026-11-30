@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.4.3"
+__version__ = "1.4.4"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -147,6 +147,7 @@ def render(request, name, **ctx):
         "apps": {a: arr.client(a).configured for a in ("sonarr", "radarr")},
         "next_scan": engine.next_full_scan,
         "busy": engine.current is not None or engine.queue_size() > 0,
+        "queued": engine.queue_size() + (1 if engine.current is not None else 0),
         "pinned": [f for f in filters.all_filters() if f["pinned"]],
         "user": request.state.user,
         "auth_method": settings.get("auth_method"),
