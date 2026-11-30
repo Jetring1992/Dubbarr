@@ -473,9 +473,9 @@ with TestClient(app, base_url="http://localhost") as c:
     check("activity" in c.get("/api/status").json(), "status reports activity for live updates")
     # library colour filter sticks across a refresh / coming back from a show
     c.get("/series?lang=red")
-    check('class="on"' in c.get("/series").text.split('class="legend"')[1].split("</div>")[0], "colour filter is remembered")
+    check('class="on"' in c.get("/series").text.split('class="summary-line"')[1].split("</div>")[0], "colour filter is remembered")
     c.get("/series?lang=")
-    check('class="on"' not in c.get("/series").text.split('class="legend"')[1].split("</div>")[0], "Show all clears it")
+    check('class="on"' not in c.get("/series").text.split('class="summary-line"')[1].split("</div>")[0], "Show all clears it")
     # season search + interactive search
     engine.job_force_season("sonarr", 1, 1)
     check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%Season 1%'") is not None, "season search runs")
@@ -493,6 +493,10 @@ with TestClient(app, base_url="http://localhost") as c:
     # ---- webhook
     r = c.post(f"/api/webhook/sonarr?apikey={key}", json={"eventType": "Download", "series": {"id": 1}})
     check(r.status_code == 200 and engine.queue_size() >= 1, "webhook queues a check")
+
+    if os.environ.get("DUBBARR_SNAP"):
+        for name, url in (("posters", "/series?view=posters"), ("table", "/series?view=table")):
+            open(os.path.join(os.environ["DUBBARR_SNAP"], name + ".html"), "w").write(c.get(url).text)
 
 shutil.rmtree(CFG, ignore_errors=True)
 print("\nALL PASSED" if ok else "\nSOME TESTS FAILED")

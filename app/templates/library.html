@@ -2,29 +2,44 @@
 {% from "_macros.html" import langs, langs_compact %}
 {% block title %}{{ page_title }}{% endblock %}
 {% block content %}
-<div class="bar">
-  <h1>{{ page_title }}</h1>
-  <div class="right">
-    <form class="search" method="get" role="search">
+{% set base = '?view=' ~ view ~ '&filter=' ~ (flt.id if flt else '') ~ '&show=' ~ show %}
+<div class="toolbar">
+  <div class="tb-group">
+    <button class="tb" data-post="/api/scan" data-done="Full scan queued" title="Scan every monitored item now"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg><span>Scan<br>Monitored</span></button>
+    {% if unknown_unmon %}<button class="tb" data-post="/api/items/probe-unknown?app={{ app_name }}" data-confirm="Check the audio language of {{ unknown_unmon }} unmonitored {{ 'show' if app_name == 'sonarr' else 'movie' }}{{ 's' if unknown_unmon != 1 }} with unknown audio? Read-only: nothing is changed or replaced. Whisper can take a while." data-done="Checking languages: results show up as each one finishes" title="Read-only check of unmonitored items with unknown audio (yellow)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v4M7 7v10M11 4v16M15 8v8"/><circle cx="18.5" cy="17.5" r="2.5"/><path d="m22 21-1.6-1.6"/></svg><span>Check<br>Unknown ({{ unknown_unmon }})</span></button>{% endif %}
+    <span class="tb-sep"></span>
+    <button class="tb" type="button" data-select-mode title="Select {{ 'series' if app_name == 'sonarr' else 'movies' }} for bulk actions"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>Select<br>{{ 'Series' if app_name == 'sonarr' else 'Movies' }}</span></button>
+  </div>
+  <div class="tb-group right">
+    <form class="tb-search" method="get" role="search">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      {% if flt %}<input type="hidden" name="filter" value="{{ flt.id }}">{% endif %}
-      <input type="search" name="q" value="{{ q }}" placeholder="Search {{ page_title|lower }}" aria-label="Search">
+      <input type="search" name="q" value="{{ q }}" placeholder="Search" aria-label="Search {{ page_title|lower }}">
     </form>
-    <select class="input btn acc" name="filter" data-nav-select aria-label="Filter" style="width:auto">
-      <option value="">Filter: All</option>
-      {% for f in filter_list %}<option value="{{ f.id }}" {{ 'selected' if flt and flt.id == f.id }}>Filter: {{ f.name }}</option>{% endfor %}
-    </select>
-    <select class="input btn" name="show" data-nav-select aria-label="Show" style="width:auto">
-      <option value="all" {{ 'selected' if show == 'all' }}>All</option>
-      <option value="monitored" {{ 'selected' if show == 'monitored' }}>Monitored</option>
-      <option value="unmonitored" {{ 'selected' if show == 'unmonitored' }}>Unmonitored</option>
-    </select>
-    <div class="seg" role="group" aria-label="View">
-      <a class="btn sm {{ 'acc' if view == 'posters' }}" href="?view=posters" style="height:30px;border:0">Posters</a>
-      <a class="btn sm {{ 'acc' if view == 'table' }}" href="?view=table" style="height:30px;border:0">Table</a>
-    </div>
-    {% if unknown_unmon %}<button class="btn acc" data-post="/api/items/probe-unknown?app={{ app_name }}" data-confirm="Check the audio language of {{ unknown_unmon }} unmonitored {{ 'show' if app_name == 'sonarr' else 'movie' }}{{ 's' if unknown_unmon != 1 }} with unknown audio? Read-only: nothing is changed or replaced. Whisper can take a while." data-done="Checking languages: results show up as each one finishes" title="Read-only check of unmonitored items with unknown audio (yellow)">Check unknown ({{ unknown_unmon }})</button>{% endif %}
-    <button class="btn pri" data-post="/api/scan" data-done="Full scan queued">Scan monitored</button>
+    <details class="tbmenu">
+      <summary class="tb"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>View</span></summary>
+      <div class="menu">
+        <a href="?view=posters" class="{{ 'on' if view == 'posters' }}">Posters</a>
+        <a href="?view=table" class="{{ 'on' if view == 'table' }}">Table</a>
+      </div>
+    </details>
+    <details class="tbmenu">
+      <summary class="tb {{ 'active' if flt or show != 'all' or lstate }}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>Filter</span></summary>
+      <div class="menu">
+        <div class="mh">Custom filter</div>
+        <a href="?filter=" class="{{ 'on' if not flt }}">All</a>
+        {% for f in filter_list %}<a href="?filter={{ f.id }}" class="{{ 'on' if flt and flt.id == f.id }}">{{ f.name }}</a>{% endfor %}
+        <a href="/filters?id=new" class="dim">+ New filter…</a>
+        <div class="mh">Dubbarr</div>
+        <a href="?show=all" class="{{ 'on' if show == 'all' }}">All</a>
+        <a href="?show=monitored" class="{{ 'on' if show == 'monitored' }}">Monitored</a>
+        <a href="?show=unmonitored" class="{{ 'on' if show == 'unmonitored' }}">Unmonitored</a>
+        <div class="mh">Primary language</div>
+        <a href="?lang=" class="{{ 'on' if not lstate }}">Any</a>
+        <a href="?lang=green" class="{{ 'on' if lstate == 'green' }}"><span class="cdot green"></span>Has it</a>
+        <a href="?lang=yellow" class="{{ 'on' if lstate == 'yellow' }}"><span class="cdot yellow"></span>Unknown</a>
+        <a href="?lang=red" class="{{ 'on' if lstate == 'red' }}"><span class="cdot red"></span>Missing</a>
+      </div>
+    </details>
   </div>
 </div>
 
@@ -32,24 +47,19 @@
 <div class="flash warn">{{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} isn't connected yet. Add its URL and API key in <a href="/settings">Settings</a>.</div>
 {% endif %}
 
-<div class="stats">
-  <a class="stat" href="?show=monitored{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Monitored</span><b>{{ stats.monitored }}</b></a>
-  <a class="stat" href="?status=ok{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Has language ✓</span><b style="color:#7fe0c3">{{ stats.ok }}</b></a>
-  <a class="stat" href="?status=missing{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Missing language</span><b style="color:#f5b06a">{{ stats.missing }}</b></a>
-  <a class="stat" href="?status=replacing{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Replacing</span><b style="color:#8cc8ff">{{ stats.replacing }}</b></a>
-  <a class="stat" href="?status=waiting{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Waiting for dub</span><b style="color:#f2cf73">{{ stats.waiting }}</b></a>
-  <a class="stat" href="?status=review{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Needs review</span><b style="color:#d4bcff">{{ stats.review }}</b></a>
-</div>
-
-{% set base = '?view=' ~ view ~ '&filter=' ~ (flt.id if flt else '') ~ '&show=' ~ show %}
-<div class="legend">
-  <span>Primary language ({{ default_lang() }} unless a filter says otherwise):</span>
-  <a href="{{ base }}&lang=green" class="{{ 'on' if lstate == 'green' }}"><span class="cdot green"></span>Has it · {{ states.green }}</a>
-  <a href="{{ base }}&lang=yellow" class="{{ 'on' if lstate == 'yellow' }}"><span class="cdot yellow"></span>Unknown · {{ states.yellow }}</a>
-  <a href="{{ base }}&lang=red" class="{{ 'on' if lstate == 'red' }}"><span class="cdot red"></span>Missing · {{ states.red }}</a>
+<div class="summary-line">
+  <a href="{{ base }}&lang=green" class="{{ 'on' if lstate == 'green' }}" title="Has the primary language ({{ default_lang() }} unless a filter says otherwise)"><span class="cdot green"></span>Has it {{ states.green }}</a>
+  <a href="{{ base }}&lang=yellow" class="{{ 'on' if lstate == 'yellow' }}" title="Audio language unknown (untagged or not checked)"><span class="cdot yellow"></span>Unknown {{ states.yellow }}</a>
+  <a href="{{ base }}&lang=red" class="{{ 'on' if lstate == 'red' }}" title="Missing the primary language"><span class="cdot red"></span>Missing {{ states.red }}</a>
   {% if lstate %}<a href="{{ base }}&lang=">Show all</a>{% endif %}
+  <span class="sep"></span>
+  <a href="?show=monitored">Monitored {{ stats.monitored }}</a>
+  {% if stats.missing %}<a href="?status=missing" class="o">Missing language {{ stats.missing }}</a>{% endif %}
+  {% if stats.replacing %}<a href="?status=replacing" class="b">Replacing {{ stats.replacing }}</a>{% endif %}
+  {% if stats.waiting %}<a href="?status=waiting" class="y">Waiting for dub {{ stats.waiting }}</a>{% endif %}
+  {% if stats.review %}<a href="?status=review" class="v">Needs review {{ stats.review }}</a>{% endif %}
+  <span class="count">{% if flt %}{{ flt.name }} · {% endif %}{{ items|length }} of {{ total }}</span>
 </div>
-<div class="sub" style="margin:-6px 0 0">Languages: <span class="lb lp">ENG</span> primary · <span class="lb ls">JPN</span> secondary · <span class="lb lo">+3</span> other languages (open the show to see them all; untagged tracks count here too). Shown for every {{ 'show' if app_name == 'sonarr' else 'movie' }}, monitored or not; read from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} without touching your files.</div>
 <div class="selbar">
   <span class="selcount" style="font-weight:600;color:var(--acc-text)">0 selected</span>
   <button class="btn sm" data-bulk="monitor" data-app="{{ app_name }}">Monitor</button>
@@ -58,21 +68,25 @@
   <button class="btn sm" data-bulk="rescan" data-app="{{ app_name }}">Re-check all files</button>
   <button class="btn sm" data-bulk="probe" data-app="{{ app_name }}" title="Read-only: reads the files' audio (Whisper for untagged tracks)">Check languages</button>
   <button class="btn sm" data-bulk="stripitems" data-app="{{ app_name }}">Strip extra tracks</button>
-  <span style="margin-left:auto;font-size:12px;color:#9fb3ad">{% if flt %}Filter “{{ flt.name }}” · {% endif %}{{ items|length }} of {{ total }} shown</span>
 </div>
 
 {% if view == 'posters' %}
   {% if items %}
   <div class="posters">
     {% for i in items %}
+    {% set bar = bars.get(i.item_id) %}
     <a class="poster" href="/item/{{ app_name }}/{{ i.item_id }}" title="{{ i.title }}">
       <div class="img">
+        <span class="ph">{{ i.title }}</span>
         <img src="/poster/{{ app_name }}/{{ i.item_id }}" alt="" loading="lazy">
         <span class="corner {{ i.lang_state or 'none' }}" aria-label="{{ {'green':'Has primary language','yellow':'Unknown','red':'Missing primary language'}.get(i.lang_state, 'No files') }}"></span>
-        {% if not i.monitored %}<span class="unmon">Not monitored</span>{% endif %}
+        <input type="checkbox" class="rowcheck pcheck" value="{{ i.item_id }}" data-app="{{ app_name }}" aria-label="Select {{ i.title }}" tabindex="-1">
       </div>
-      <span class="t">{{ i.title }}</span>
-      <span>{{ langs_compact(i.audio, i.primary, i.secondary, '', false) }}</span>
+      <div class="pbar {{ i.lang_state or 'none' }}" title="{{ bar.tip if bar else '' }}">{% if bar %}{% for cls, pct in bar.parts %}<i class="{{ cls }}" style="width:{{ pct }}%"></i>{% endfor %}{% endif %}</div>
+      <div class="pinfo">
+        <span class="{{ 'mon' if i.monitored else '' }}">{{ 'Monitored' if i.monitored else 'Unmonitored' }}</span>
+        <span>{{ langs_compact(i.audio, i.primary, i.secondary, '—' if i.langs_at else 'checking…', false) }}</span>
+      </div>
     </a>
     {% endfor %}
   </div>

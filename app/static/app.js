@@ -293,6 +293,25 @@
       } catch (err) { toast(err.message, true); }
       return;
     }
+    // close an open toolbar menu when clicking elsewhere
+    $$("details.tbmenu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+    const sm = e.target.closest("[data-select-mode]");
+    if (sm) {
+      const on = document.body.classList.toggle("selecting");
+      sm.classList.toggle("on", on);
+      if (!on) { $$(".pcheck").forEach((c) => (c.checked = false)); refreshSel(); }
+      return;
+    }
+    if (document.body.classList.contains("selecting")) {
+      const pa = e.target.closest("a.poster");
+      if (pa) {
+        e.preventDefault();
+        const cb = $(".pcheck", pa);
+        if (cb && e.target !== cb) cb.checked = !cb.checked;
+        refreshSel();
+        return;
+      }
+    }
     const ss = e.target.closest("[data-search-season]");
     if (ss) {
       e.preventDefault(); e.stopPropagation();

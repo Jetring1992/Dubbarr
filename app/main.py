@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -327,8 +327,25 @@ def library(request, app_name, page_title):
     view = "posters" if request.query_params.get("view") == "posters" else "table"
     if not request.query_params.get("view") and request.cookies.get("dubbarr_view") == "posters":
         view = "posters"
+    # Sonarr-style bar under each poster: share of checked files with / without the language
+    bars, agg = {}, {}
+    for r in db.q("SELECT item_id, status, COUNT(*) n FROM slots WHERE app=? AND status NOT IN ('ignored','nofile') "
+                  "GROUP BY item_id, status", (app_name,)):
+        agg.setdefault(r["item_id"], {})[r["status"]] = r["n"]
+    group = {"ok": "g", "replacing": "b", "unscanned": "y", "review": "y"}
+    for iid, st in agg.items():
+        tot = sum(st.values())
+        if not tot:
+            continue
+        parts = {}
+        for k, n in st.items():
+            cls = group.get(k, "r")
+            parts[cls] = parts.get(cls, 0) + n
+        order = [c for c in ("g", "b", "y", "r") if c in parts]
+        bars[iid] = {"parts": [(c, round(parts[c] * 100 / tot, 1)) for c in order],
+                     "tip": f"{parts.get('g', 0)} of {tot} checked files have the language"}
     unknown_unmon = db.q1("SELECT COUNT(*) n FROM items WHERE app=? AND monitored=0 AND lang_state='yellow'", (app_name,))["n"]
-    resp = render(request, "library.html", view=view, states=states, unknown_unmon=unknown_unmon, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
+    resp = render(request, "library.html", view=view, states=states, bars=bars, unknown_unmon=unknown_unmon, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
                   total=view_total, stats=stats, q=q, status=status, show=show, flt=flt,
                   filter_list=[f for f in filters.all_filters() if f["app"] in ("both", app_name)])
     if request.query_params.get("view"):
