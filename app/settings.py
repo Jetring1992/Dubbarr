@@ -39,6 +39,7 @@ DEFAULTS = {
     "strip_skip_hardlinks": True,      # don't rewrite files still hardlinked to a seeding torrent
     "set_default_track": True,         # make the primary-language audio the default track
     "recycle_days": 7,
+    "skip_specials": True,             # season 0 starts unmonitored (often Japanese-only extras)
     "language_keywords": "",           # lines of  spa=regex  to override release-name words
     # notifications (Apprise URLs, one per line)
     "notify_urls": "",

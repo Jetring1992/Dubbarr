@@ -125,6 +125,20 @@
   window.addEventListener("resize", closePop);
 
   document.addEventListener("click", async (e) => {
+    const sb = e.target.closest("[data-season-mon],[data-ep-mon]");
+    if (sb) {
+      e.preventDefault(); e.stopPropagation();
+      const on = sb.dataset.on !== "1";
+      const body = { app: sb.dataset.app, item_id: sb.dataset.item, monitored: on };
+      if (sb.dataset.seasonMon !== undefined) body.season = sb.dataset.seasonMon;
+      else body.episode_ids = sb.dataset.epMon.split(",");
+      try {
+        await api("/api/items/episodes", body);
+        toast(on ? "Monitoring: checking now" : "Not monitored: Dubbarr will leave it alone");
+        setTimeout(() => location.reload(), 1200);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
     const mb = e.target.closest("[data-monitor]");
     if (mb) {
       e.preventDefault();

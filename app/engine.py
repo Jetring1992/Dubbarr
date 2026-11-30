@@ -19,7 +19,7 @@ log = logging.getLogger("dubbarr.engine")
 
 DAY = 86400
 BAD = ("missing", "review", "waiting", "replacing", "gave_up")
-PRIORITY = ["replacing", "missing", "review", "waiting", "gave_up", "ok", "unscanned"]
+PRIORITY = ["replacing", "missing", "review", "waiting", "gave_up", "ok", "unscanned", "ignored"]
 ACCEPTABLE_REJECTIONS = ("existing file", "not an upgrade", "meets cutoff", "already meets",
                          "equal or higher", "is not an upgrade")
 
@@ -98,6 +98,19 @@ def _ordered(codes):
         if c not in out:
             out.append(c)
     return out
+
+
+def episode_monitored(item, season, ep_ids=()):
+    """Season/episode monitoring inside a monitored show. Episode choices beat the season's."""
+    if (item or {}).get("app") == "radarr" or season is None:
+        return True
+    sm = db.jload(item.get("season_mon"), {}) or {}
+    em = db.jload(item.get("ep_mon"), {}) or {}
+    overrides = [em[str(e)] for e in ep_ids if str(e) in em]
+    if overrides:
+        return any(overrides)
+    default = not (season == 0 and settings.get("skip_specials"))
+    return sm.get(str(season), default)
 
 
 def _added_at(f):
@@ -234,6 +247,8 @@ class Engine:
             a, s = _file_langs(f)
             audio += a
             subs += s
+            if not episode_monitored(row, f.get("seasonNumber")):
+                continue
             # per file: has primary → green; untagged/unknown audio → yellow; otherwise → red
             states.append("green" if primary in a else ("yellow" if (not a or "" in a) else "red"))
         audio, subs = _ordered(audio), _ordered(subs)
@@ -326,7 +341,9 @@ class Engine:
                 current[item_id] = (f, [])
 
         for slot_id, (f, feps) in current.items():
-            self._check_file(app, item, slot_id, f, feps, flags, force)
+            excluded = app == "sonarr" and not episode_monitored(
+                item, feps[0].get("seasonNumber") if feps else f.get("seasonNumber"), [e["id"] for e in feps])
+            self._check_file(app, item, slot_id, f, feps, flags, force, excluded)
         if force and not quiet:
             rows = db.q("SELECT status FROM slots WHERE app=? AND item_id=?", (app, item_id))
             cnt = collections.Counter(r["status"] for r in rows)
@@ -355,13 +372,28 @@ class Engine:
             for s in db.q("SELECT slot_id FROM slots WHERE app=? AND item_id=? AND status='missing'", (app, item_id)):
                 self.job_try(app, s["slot_id"], True, False)
 
-    def _check_file(self, app, item, slot_id, f, feps, flags, force):
+    def _check_file(self, app, item, slot_id, f, feps, flags, force, excluded=False):
         prev = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
         langs = (f.get("mediaInfo") or {}).get("audioLanguages") or ""
         new_file = not prev or prev["file_id"] != f["id"]
-        if prev and not new_file and not force and prev["status"] != "unscanned":
+        same_mode = bool(prev) and (prev["status"] == "ignored") == excluded
+        if prev and not new_file and not force and prev["status"] != "unscanned" and same_mode:
             db.x("UPDATE slots SET last_scan=?, subs=? WHERE app=? AND slot_id=?",
                  (now(), json.dumps(_file_langs(f)[1]), app, slot_id))
+            return
+        if excluded:  # season/episode not monitored: show its languages, never act on it
+            res = lang.evaluate(langs, None, use_whisper=False, wanted=flags["languages"])
+            season = feps[0].get("seasonNumber") if feps else None
+            row = dict(app=app, slot_id=slot_id, item_id=item["item_id"], label=_ep_label(feps), season=season,
+                       episode_ids=json.dumps([e["id"] for e in feps]), file_id=f["id"], path=f.get("path", ""),
+                       release=f.get("sceneName") or os.path.basename(f.get("relativePath") or ""),
+                       release_group=f.get("releaseGroup") or "", langs_raw=langs, tracks=json.dumps(res["tracks"]),
+                       status="ignored", detail="Not monitored" + (" (specials)" if season == 0 else ""),
+                       attempts=prev["attempts"] if prev else 0, waiting_since=None, next_check=None,
+                       replacing_since=None, last_scan=now(), updated_at=now(),
+                       strip_state=prev["strip_state"] if prev else None, strip_file_id=prev["strip_file_id"] if prev else None,
+                       added_at=prev["added_at"] if prev else _added_at(f), subs=json.dumps(_file_langs(f)[1]))
+            db.x(f"INSERT OR REPLACE INTO slots ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
             return
         result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"], wanted=flags["languages"])
         ln = flags["lang_name"]
@@ -437,7 +469,7 @@ class Engine:
 
     def _refresh_item(self, app, item_id):
         slots = db.q("SELECT status, tracks FROM slots WHERE app=? AND item_id=?", (app, item_id))
-        statuses = {s["status"] for s in slots}
+        statuses = {s["status"] for s in slots} - ({"ignored"} if len({s["status"] for s in slots}) > 1 else set())
         status = next((p for p in PRIORITY if p in statuses), "unscanned")
         labels = []
         for s in slots:
@@ -446,7 +478,7 @@ class Engine:
                 if lab not in labels:
                     labels.append(lab)
         colour = {"ok": "green", "review": "yellow", "unscanned": "yellow"}
-        states = [colour.get(s["status"], "red") for s in slots]
+        states = [colour.get(s["status"], "red") for s in slots if s["status"] != "ignored"]
         state = "red" if "red" in states else "yellow" if "yellow" in states else "green" if states else None
         db.x("UPDATE items SET status=?, file_count=?, audio_summary=?, last_scan=? WHERE app=? AND item_id=?",
              (status, len(slots), " · ".join(labels[:5]), now(), app, item_id))

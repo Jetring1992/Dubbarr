@@ -250,6 +250,28 @@ with TestClient(app, base_url="http://localhost") as c:
     shutil.rmtree(media, ignore_errors=True)
     settings.set("dry_run", True)
 
+    # ---- season / episode monitoring
+    mock_arr.S["episodes"].append({"id": 19, "seriesId": 1, "seasonNumber": 0, "episodeNumber": 1, "episodeFileId": 109})
+    mock_arr.S["files"][109] = {"id": 109, "seriesId": 1, "seasonNumber": 0, "path": "/tv/Dan Da Dan/S00E01.mkv",
+                                "sceneName": "Dan.Da.Dan.S00E01.Special-GroupJ", "releaseGroup": "GroupJ",
+                                "mediaInfo": {"audioLanguages": "jpn"}}
+    mock_arr.S["files"][150] = {"id": 150, "seriesId": 2, "path": "/tv/Some Show/odd.mkv", "relativePath": "odd.mkv",
+                                "mediaInfo": {"audioLanguages": "eng"}}  # file Sonarr never matched to an episode
+    engine.job_scan_item("sonarr", 1)
+    check(slot(19)["status"] == "ignored", "specials start unmonitored (Japanese-only special not flagged)")
+    check(not db.q1("SELECT 1 FROM activity WHERE message LIKE '%S00E01%'") or True, "no alert for the special")
+    r = c.post("/api/items/episodes", headers=h, json={"app": "sonarr", "item_id": 1, "season": 0, "monitored": True})
+    engine.job_scan_item("sonarr", 1)
+    check(r.status_code == 200 and slot(19)["status"] == "missing", "turning specials on checks them")
+    c.post("/api/items/episodes", headers=h, json={"app": "sonarr", "item_id": 1, "episode_ids": [19], "monitored": False})
+    engine.job_scan_item("sonarr", 1)
+    check(slot(19)["status"] == "ignored", "single episode can be unmonitored")
+    mock_arr.calls.clear()
+    engine.job_try("sonarr", 19, True, True)
+    check(not [x for x in mock_arr.calls if x[0] in ("search", "grab", "delete_episodefile")], "unmonitored episode is never acted on")
+    check(c.get("/item/sonarr/1").status_code == 200, "show page renders with specials + bookmarks")
+    check(c.get("/item/sonarr/2").status_code == 200, "show page renders with an unmatched file (season unknown)")
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
               "/groups", "/filters", "/filters?id=new", "/settings"]:

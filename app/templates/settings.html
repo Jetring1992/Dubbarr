@@ -37,6 +37,8 @@
   <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
     <h2>Track cleanup</h2>
     <p class="sub" style="margin:0">Removes audio and subtitle tracks in languages you don't keep, without re-encoding. It only runs on files that already have primary-language audio. Untagged audio is removed only when Whisper is confident it's a language you don't keep. Needs the media folder mounted <b>read/write</b>.</p>
+    <label class="row"><span class="toggle"><input type="checkbox" name="skip_specials" {{ 'checked' if s.skip_specials }}><span></span></span>
+      <span class="t"><span>Leave specials (season 0) unmonitored by default</span><small>Specials are often Japanese-only extras. You can still turn them on per show with the season bookmark.</small></span></label>
     <label class="row"><span class="toggle"><input type="checkbox" name="strip_default" {{ 'checked' if s.strip_default }}><span></span></span>
       <span class="t"><span>Strip tracks for items no filter covers</span><small>Usually leave this off and turn stripping on per filter.</small></span></label>
     <label class="row"><span class="toggle"><input type="checkbox" name="strip_subtitles" {{ 'checked' if s.strip_subtitles }}><span></span></span>

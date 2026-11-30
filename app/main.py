@@ -13,9 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import arr, auth, db, filters, lang, languages, notify, settings
+from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.4.4"
+__version__ = "1.5.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -44,6 +45,7 @@ STATUS = {
     "review": ("Needs review", "rev"),
     "gave_up": ("Gave up", "gave"),
     "unscanned": ("Not scanned", "off"),
+    "ignored": ("Not monitored", "off"),
 }
 
 
@@ -124,6 +126,21 @@ async def security(request: Request, call_next):
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
         "script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
     return response
+
+
+@app.exception_handler(Exception)
+async def crash_page(request: Request, exc: Exception):
+    logging.getLogger("dubbarr").exception("error on %s", request.url.path)
+    msg = f"{exc.__class__.__name__}: {exc}"[:500]
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"error": msg}, status_code=500)
+    from html import escape
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Error · Dubbarr</title><link rel="stylesheet" href="/static/style.css"></head><body>
+<div class="card authbox"><div class="brand"><img src="/static/logo.svg" alt="" style="width:40px;height:40px"> Dubbarr</div>
+<h2>Something went wrong on this page</h2><p class="sub">Send this to the developer:</p>
+<code style="white-space:pre-wrap;overflow-wrap:anywhere;background:#0f1114;border:1px solid #2f3540;padding:10px;border-radius:8px">{escape(request.url.path)}\n{escape(msg)}</code>
+<a class="btn" href="/" style="justify-content:center">Back to Dubbarr</a></div></body></html>""", status_code=500)
 
 
 # ------------------------------------------------------------------ page helpers
@@ -349,7 +366,12 @@ def item_page(request: Request, app_name: str, item_id: int):
                     fe.sort(key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))
                     label = f"S{fe[0].get('seasonNumber', 0):02d}E{fe[0].get('episodeNumber', 0):02d}" + \
                         (f"-E{fe[-1].get('episodeNumber', 0):02d}" if len(fe) > 1 else "")
-                preview.append({"label": label, "season": fe[0].get("seasonNumber") if fe else None, "audio": a,
+                season_no = fe[0].get("seasonNumber") if fe else f.get("seasonNumber")
+                if season_no is None:
+                    season_no = -1  # file Sonarr hasn't matched to an episode
+                ep_ids = [e["id"] for e in fe]
+                preview.append({"label": label, "season": season_no, "ep_ids": ep_ids,
+                                "mon": engine_mod.episode_monitored(item, season_no, ep_ids), "audio": a,
                                 "subs": sb, "release": f.get("sceneName") or os.path.basename(f.get("relativePath") or ""),
                                 "has_primary": flags["primary"] in a})
             preview.sort(key=lambda r: (-(r["season"] or 0), r["label"]))
@@ -531,6 +553,37 @@ async def api_strip_items(request: Request):
     return {"ok": True, "queued": n}
 
 
+@app.post("/api/items/episodes")
+async def api_episode_monitor(request: Request):
+    """Monitor or unmonitor a whole season, or single episodes, inside a show (Dubbarr only, never Sonarr)."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid = int(data.get("item_id"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad item"}, 400)
+    item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (a, iid))
+    if not item:
+        return JSONResponse({"error": "unknown item"}, 404)
+    on = bool(data.get("monitored"))
+    sm = db.jload(item.get("season_mon"), {}) or {}
+    em = db.jload(item.get("ep_mon"), {}) or {}
+    if data.get("season") is not None:
+        season = int(data["season"])
+        sm[str(season)] = on
+        try:  # a season switch resets that season's single-episode choices
+            for e in arr.client(a).episodes(iid):
+                if e.get("seasonNumber") == season:
+                    em.pop(str(e["id"]), None)
+        except arr.ArrError:
+            pass
+    for eid in ids_of({"ids": data.get("episode_ids")}):
+        em[str(eid)] = on
+    db.x("UPDATE items SET season_mon=?, ep_mon=? WHERE app=? AND item_id=?", (json.dumps(sm), json.dumps(em), a, iid))
+    engine.enqueue("scan_item", a, iid, False) if item["monitored"] else engine.enqueue("survey", a, iid)
+    return {"ok": True}
+
+
 @app.post("/api/strips/{strip_id}/restore")
 async def api_restore(strip_id: int):
     engine.enqueue("restore", strip_id)
@@ -587,7 +640,7 @@ SETTING_TYPES = {
     "whisper_enabled": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
     "path_mappings": str, "language_keywords": str, "primary_language": str, "secondary_languages": list,
     "strip_default": bool, "strip_subtitles": bool, "strip_auto_hours": int, "strip_skip_hardlinks": bool,
-    "set_default_track": bool, "recycle_days": int,
+    "set_default_track": bool, "recycle_days": int, "skip_specials": bool,
     "notify_urls": str, "notify_events": list, "digest_enabled": bool,
     "plex_url": str, "plex_token": str, "plex_path_mappings": str,
     "auth_method": str, "auth_required": str,
@@ -603,6 +656,7 @@ async def api_settings(request: Request):
     errors = []
     was_dry = settings.get("dry_run")
     before = {k: settings.get(k) for k in ("sonarr_url", "sonarr_api_key", "radarr_url", "radarr_api_key")}
+    before_specials = settings.get("skip_specials")
     for k, typ in SETTING_TYPES.items():
         if k not in data or settings.env_value(k) is not None:
             continue
@@ -647,6 +701,8 @@ async def api_settings(request: Request):
         if k == "primary_language" and v not in languages.LANGS:
             continue
         settings.set(k, v)
+    if settings.get("skip_specials") != before_specials:
+        engine.enqueue("full_scan")
     if any(settings.get(k) != v for k, v in before.items()):
         # Sonarr/Radarr connection changed: pull the library (and its languages) now instead of at the next scan
         engine.enqueue("full_scan")
