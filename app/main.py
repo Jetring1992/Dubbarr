@@ -16,7 +16,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.5.7"
+__version__ = "1.5.8"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")

@@ -49,10 +49,10 @@ LANGS = {
 
 # Generic multi-language words: a candidate for ANY wanted language, ranked below an explicit match.
 # The file is verified after download, so a lying "Dual Audio" just gets blocklisted.
-MULTI_RX = r"dual[ ._-]?audio|multi(?![ ._-]?subs?(?![a-z0-9]))(?:[ ._-]?(?:audio|lang))?"
+MULTI_RX = r"dual(?:[ ._-]?audio)?|multi(?![ ._-]?subs?(?![a-z0-9]))(?:[ ._-]?(?:audio|lang))?"
 
 # Ranking for replacement candidates (explicit language words beat these):
-DUAL_RX = re.compile(r"(?i)(?<![a-z0-9])dual[ ._-]?audio(?![a-z0-9])")
+DUAL_RX = re.compile(r"(?i)(?<![a-z0-9])dual(?:[ ._-]?audio)?(?![a-z0-9])")  # "Dual Audio", "Dual-Audio", plain "DUAL"
 MULTI_ONLY_RX = re.compile(r"(?i)(?<![a-z0-9])multi(?![ ._-]?subs?(?![a-z0-9]))(?:[ ._-]?(?:audio|lang))?(?![a-z0-9])")
 # French scene "MULTi" usually means French + the original language, not English
 FRENCH_MARK_RX = re.compile(r"(?i)(?<![a-z0-9])(vff|vf2|vfq|vfi|vf|truefrench|french)(?![a-z0-9])")

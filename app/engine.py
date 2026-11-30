@@ -578,11 +578,20 @@ class Engine:
         bad_groups = {g["name"].lower() for g in db.q(
             "SELECT name FROM groups WHERE claimed_failed>=2 AND failed>passed")}
         good = []
+        why = self.last_search = {"total": len(releases), "no_lang_words": 0, "blocked": 0, "rejected": [], "skipped": []}
         for r in releases:
             title = r.get("title") or ""
-            if not title or title in blocked or not rx.search(title):
+            if not title:
+                continue
+            if title in blocked:
+                why["blocked"] += 1
+                continue
+            if not rx.search(title):
+                why["no_lang_words"] += 1
                 continue
             if r.get("rejected") and not all(_rejection_ok(x) for x in _rejections(r)):
+                bad = [x for x in _rejections(r) if not _rejection_ok(x)]
+                why["rejected"].append(f"{title} — {bad[0] if bad else 'rejected'}")
                 continue
             # tier 3: names the language (ENG, English, Dub...); 2: Dual Audio; 1: MULTi
             if explicit.search(title):
@@ -597,8 +606,10 @@ class Engine:
                 grp = (r.get("releaseGroup") or (title.rsplit("-", 1)[-1] if "-" in title else "")).strip().lower()
                 if "fre" not in wanted and (languages.FRENCH_MARK_RX.search(title) or
                                             (tier == 1 and grp in languages.FRENCH_GROUPS)):
+                    why["skipped"].append(f"{title} — French MULTi")
                     continue  # French MULTi: French + original language, usually no English
                 if grp and grp in bad_groups:
+                    why["skipped"].append(f"{title} — group keeps mislabeling")
                     continue  # this group's Dual Audio/MULTi releases keep turning out without the language
             r["_tier"] = tier
             good.append(r)
@@ -694,10 +705,19 @@ class Engine:
                 first = s["status"] != "waiting"
                 self._set(s, status="waiting", waiting_since=since, next_check=nxt,
                           detail=f"No {ln} release available yet")
-                if first:
+                if first or manual:
+                    w = getattr(self, "last_search", {}) or {}
+                    parts = [f"Indexers returned {w.get('total', 0)} release(s)"]
+                    if w.get("no_lang_words"):
+                        parts.append(f"{w['no_lang_words']} don't mention {ln}/Dual/MULTi in the name")
+                    if w.get("blocked"):
+                        parts.append(f"{w['blocked']} already tried")
+                    if w.get("rejected"):
+                        parts.append(f"{len(w['rejected'])} rejected by Sonarr/Radarr, e.g. {w['rejected'][0]}")
+                    if w.get("skipped"):
+                        parts.append(f"{len(w['skipped'])} skipped, e.g. {w['skipped'][0]}")
                     db.log("waiting", f"{title} {s['label']}: waiting for dub",
-                           f"Checked the indexers; nothing with {ln} yet. Keeping the current file.",
-                           app, s["item_id"], s["slot_id"])
+                           "; ".join(parts) + ". Keeping the current file.", app, s["item_id"], s["slot_id"])
             if slot["status"] != "waiting":
                 notify.send("waiting", f"Waiting for dub: {name}",
                             f"No {ln} release yet{' (season pack, ' + str(len(group)) + ' episodes)' if len(group) > 1 else ''}. "
