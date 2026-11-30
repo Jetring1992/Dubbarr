@@ -723,12 +723,34 @@ class Engine:
         # Grabbing before step 4 means Sonarr's own "redownload failed" search sees the queue and stands down.
         ids = set()
         for s in group:
-            try:
-                if s["file_id"]:
-                    c.delete_file(s["file_id"])
-            except arr.ArrError as e:
-                log.warning("delete failed: %s", e)
             ids.update(db.jload(s["episode_ids"], []) or [])
+        # Delete whatever file Sonarr/Radarr has for these episodes *right now* (ids can change after a rename or
+        # upgrade), and make sure it's really gone before grabbing. If the old file stayed, Sonarr would refuse to
+        # import the new one as "not an upgrade".
+        def current_files():
+            if app == "sonarr":
+                return {e["episodeFileId"] for e in c.episodes(slot["item_id"])
+                        if e.get("id") in ids and e.get("episodeFileId")}
+            return {f["id"] for f in c.files(slot["item_id"])}
+        try:
+            for fid in current_files():
+                try:
+                    c.delete_file(fid)
+                except arr.ArrError as e:
+                    if "404" not in str(e):
+                        raise
+            left = current_files()
+        except arr.ArrError as e:
+            left, err = {"?"}, str(e)
+        else:
+            err = ""
+        if left:
+            msg = err or "Sonarr/Radarr still lists the old file after deleting it"
+            for s in group:
+                self._set(s, detail=f"Couldn't remove the old file, so nothing was grabbed: {msg}")
+            db.log("error", f"{name}: replacement stopped", f"Couldn't remove the old file ({msg}). Nothing was grabbed; "
+                   "try again, or delete it in Sonarr/Radarr.", app, slot["item_id"], slot_id)
+            return
         c.monitor(sorted(ids) or [slot["item_id"]], True)
         c.grab(best)
         if grab:

@@ -122,6 +122,7 @@ with TestClient(app, base_url="http://localhost") as c:
     mock_arr.calls.clear()
     engine.job_try("sonarr", 12, True, True)
     names = [x[0] for x in mock_arr.calls]
+    check(("delete_episodefile", 102) in mock_arr.calls, "deleted the file Sonarr currently has for the episode")
     check(names.index("delete_episodefile") < names.index("monitor") < names.index("grab") < names.index("mark_failed"),
           f"order: delete → monitor → grab → mark failed ({names})")
     check(("grab", "g-engdub") in mock_arr.calls, "grabbed the ENG dub release")
@@ -140,6 +141,29 @@ with TestClient(app, base_url="http://localhost") as c:
     check(slot(12)["status"] == "ok", "replacement with English marked OK")
     g = db.q1("SELECT * FROM groups WHERE name='GroupB'")
     check(g and g["failed"] == 1 and g["claimed_failed"] == 1, "GroupB counted as mislabeled")
+
+    # ---- if the old file can't be removed, nothing is grabbed
+    mock_arr.S["files"][120] = {"id": 120, "seriesId": 1, "seasonNumber": 1, "path": "/tv/x/e3.mkv",
+                                "sceneName": "Dan.Da.Dan.S01E03.1080p-GroupP", "releaseGroup": "GroupP",
+                                "mediaInfo": {"audioLanguages": "jpn/por"}}
+    for e in mock_arr.S["episodes"]:
+        if e["id"] == 13:
+            e["episodeFileId"] = 120
+    engine.job_scan_item("sonarr", 1)
+    mock_arr.S["releases"][13] = [{"guid": "g13", "indexerId": 1, "title": "Dan.Da.Dan.S01E03.ENG.Dub-GroupE",
+                                   "rejected": False, "rejections": []}]
+    real_del = mock_arr.del_ef
+    stuck = lambda fid: {}  # Sonarr "accepts" the delete but the file stays
+    for r in mock_arr.app.router.routes:
+        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}":
+            r.endpoint = stuck; r.dependant.call = stuck
+    mock_arr.calls.clear()
+    engine.job_try("sonarr", 13, True, True)
+    check(not [x for x in mock_arr.calls if x[0] == "grab"] and "Couldn't remove" in slot(13)["detail"],
+          "old file still there after delete: nothing grabbed (avoids 'not an upgrade')")
+    for r in mock_arr.app.router.routes:
+        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}":
+            r.endpoint = real_del; r.dependant.call = real_del
 
     # ---- waiting for dub (movie with no candidates)
     engine.job_scan_item("radarr", 7)
