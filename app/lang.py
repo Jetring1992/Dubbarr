@@ -181,6 +181,10 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
 
     unknown = [t for t in tracks if t["kind"] == "unknown"]
     if not tracks:
+        if local and streams is None:
+            return {"status": "review", "tracks": [],
+                    "detail": f"Sonarr/Radarr have no language info, and Dubbarr can't reach the file at {local} to check it "
+                              "itself. Mount your media at the same path Sonarr uses, or add a path mapping in Settings."}
         return {"status": "review", "detail": "Sonarr/Radarr reported no audio languages", "tracks": []}
     if not unknown:
         return {"status": "missing", "detail": f"No {want_name} audio ({summarize(tracks)})", "tracks": tracks}
@@ -188,7 +192,8 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     # untagged tracks: only Whisper can settle it
     if streams is None:
         return {"status": "review",
-                "detail": "Untagged audio track, and the file isn't reachable for Whisper (check path mappings)",
+                "detail": f"Untagged audio track, and Dubbarr can't reach the file at {local} for Whisper. "
+                          "Mount your media at the same path Sonarr uses, or add a path mapping in Settings.",
                 "tracks": tracks}
     if not (use_whisper and settings.get("whisper_enabled") and whisper_available()):
         return {"status": "review", "detail": "Untagged audio track (Whisper is off)", "tracks": tracks}
