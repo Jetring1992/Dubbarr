@@ -55,6 +55,7 @@
   <button class="btn sm" data-bulk="unmonitor" data-app="{{ app_name }}">Unmonitor</button>
   <button class="btn sm" data-bulk="scan" data-app="{{ app_name }}">Scan now</button>
   <button class="btn sm" data-bulk="rescan" data-app="{{ app_name }}">Re-check all files</button>
+  <button class="btn sm" data-bulk="probe" data-app="{{ app_name }}">Check files on disk</button>
   <button class="btn sm" data-bulk="stripitems" data-app="{{ app_name }}">Strip extra tracks</button>
   <span style="margin-left:auto;font-size:12px;color:#9fb3ad">{% if flt %}Filter “{{ flt.name }}” · {% endif %}{{ items|length }} of {{ total }} shown</span>
 </div>

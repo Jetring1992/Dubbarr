@@ -272,6 +272,22 @@ with TestClient(app, base_url="http://localhost") as c:
     check(c.get("/item/sonarr/1").status_code == 200, "show page renders with specials + bookmarks")
     check(c.get("/item/sonarr/2").status_code == 200, "show page renders with an unmatched file (season unknown)")
 
+    # ---- read-only file check for unmonitored shows (Sonarr's info missed a track)
+    os.makedirs("/tmp/dubbarr-probe", exist_ok=True)
+    import subprocess as _sp
+    _sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=300:d=3", "-f", "lavfi", "-i", "sine=f=500:d=3",
+             "-map", "0", "-map", "1", "-c:a", "aac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=pol",
+             "-y", "/tmp/dubbarr-probe/ns.mkv"], check=True)
+    mock_arr.S["files"][150].update({"path": "/tmp/dubbarr-probe/ns.mkv", "seasonNumber": 1,
+                                     "mediaInfo": {"audioLanguages": "pol"}})
+    engine.job_survey("sonarr", 2)
+    check(db.q1("SELECT lang_state FROM items WHERE app='sonarr' AND item_id=2")["lang_state"] == "red", "per Sonarr: no English")
+    check("per Sonarr" in c.get("/item/sonarr/2").text, "page says the info is from Sonarr")
+    engine.job_probe_item("sonarr", 2)
+    it2 = db.q1("SELECT * FROM items WHERE app='sonarr' AND item_id=2")
+    check("eng" in it2["audio_langs"] and db.q1("SELECT 1 FROM probes WHERE file_id=150"),
+          "Check files finds the English track Sonarr missed (this show's primary is Spanish via the Latino filter)")
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
               "/groups", "/filters", "/filters?id=new", "/settings"]:

@@ -54,7 +54,14 @@
   </div>
 </section>
 
-{% if not item.monitored %}<div class="sub">Not monitored in Dubbarr: this is a read-only view of what's on disk. Nothing gets changed until you click the bookmark to monitor it.</div>{% endif %}
+{% if not item.monitored %}
+{% set unsure_rows = preview|selectattr('mon')|rejectattr('has_primary')|selectattr('source','equalto','sonarr')|list|length %}
+<div class="bar" style="gap:12px">
+  <div class="sub" style="flex:1;min-width:240px">Not monitored in Dubbarr: this is a read-only view of what's on disk. Nothing gets changed until you click the bookmark to monitor it.
+  {% if unsure_rows %}Languages marked <i>per Sonarr</i> come from Sonarr's info, which can miss tracks; <b>Check files</b> reads the {{ unsure_rows }} file{{ 's' if unsure_rows != 1 }} itself (still read-only).{% endif %}</div>
+  {% if unsure_rows %}<button class="btn acc" data-act="probe" data-app="{{ app_name }}" data-id="{{ item.item_id }}">Check files</button>{% endif %}
+</div>
+{% endif %}
 {% if preview_error %}<div class="card empty">{{ preview_error }}</div>{% endif %}
 
 {# ---------------- seasons from Dubbarr's checks (monitored) ---------------- #}
@@ -132,7 +139,7 @@
     {% for r in allrows %}
       <tr class="{{ 'dim' if not r.mon }}">
         <td class="mono" style="color:var(--muted);white-space:nowrap">{% if app_name == 'sonarr' and r.ep_ids %}<button type="button" class="bm {{ 'on' if r.mon }}" data-ep-mon="{{ r.ep_ids|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if r.mon else 0 }}" aria-label="Monitor this episode" title="{{ 'Monitored: click to stop' if r.mon else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if r.mon else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %} {{ r.label }}</td>
-        <td style="white-space:nowrap">{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}</span>{% endif %}</td>
+        <td style="white-space:nowrap">{{ langs_compact(r.audio, flags.primary, flags.secondary) }}{% if not r.has_primary and r.audio %} <span class="sub" style="display:inline;color:#f5b06a">no {{ flags.lang_name }}{% if r.source == 'sonarr' %} <span style="color:var(--dim)">(per Sonarr)</span>{% endif %}</span>{% endif %}</td>
         <td style="white-space:nowrap">{{ langs_compact(r.subs, flags.primary, flags.secondary, 'none') }}</td>
         <td class="mono" style="color:var(--dim);overflow-wrap:anywhere">{{ r.release }}</td>
       </tr>

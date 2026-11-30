@@ -16,7 +16,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -359,6 +359,10 @@ def item_page(request: Request, app_name: str, item_id: int):
             for f in files:
                 mi = f.get("mediaInfo") or {}
                 a = [languages.canonical(x) for x in lang.parse_api_languages(mi.get("audioLanguages") or "")]
+                pa = engine_mod.probed_audio(app_name, f["id"])
+                source = "file" if pa is not None else "sonarr"
+                if pa is not None:
+                    a = pa
                 sb = [languages.canonical(x) for x in lang.parse_api_languages(mi.get("subtitles") or "")]
                 fe = eps.get(f["id"], []) if app_name == "sonarr" else []
                 label = "Movie"
@@ -370,7 +374,7 @@ def item_page(request: Request, app_name: str, item_id: int):
                 if season_no is None:
                     season_no = -1  # file Sonarr hasn't matched to an episode
                 ep_ids = [e["id"] for e in fe]
-                preview.append({"label": label, "season": season_no, "ep_ids": ep_ids,
+                preview.append({"label": label, "season": season_no, "ep_ids": ep_ids, "source": source,
                                 "mon": engine_mod.episode_monitored(item, season_no, ep_ids), "audio": a,
                                 "subs": sb, "release": f.get("sceneName") or os.path.basename(f.get("relativePath") or ""),
                                 "has_primary": flags["primary"] in a})
@@ -581,6 +585,17 @@ async def api_episode_monitor(request: Request):
         em[str(eid)] = on
     db.x("UPDATE items SET season_mon=?, ep_mon=? WHERE app=? AND item_id=?", (json.dumps(sm), json.dumps(em), a, iid))
     engine.enqueue("scan_item", a, iid, False) if item["monitored"] else engine.enqueue("survey", a, iid)
+    return {"ok": True}
+
+
+@app.post("/api/items/probe")
+async def api_probe(request: Request):
+    data = await body(request)
+    a, ids = app_of(data), ids_of(data)
+    if not a:
+        return JSONResponse({"error": "bad app"}, 400)
+    for i in ids:
+        engine.enqueue("probe_item", a, i)
     return {"ok": True}
 
 

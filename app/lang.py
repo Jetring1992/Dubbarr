@@ -38,7 +38,7 @@ def parse_api_languages(raw):
 
 
 def tracks_from_codes(codes, wanted):
-    return [{"label": label(c), "kind": classify(c, wanted)} for c in codes]
+    return [{"label": label(c), "kind": classify(c, wanted), "code": languages.canonical(c)} for c in codes]
 
 
 def summarize(tracks):
@@ -186,7 +186,8 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     local = settings.map_path(path) if path else None
     streams = probe(local) if local else None
     if streams is not None:
-        tracks = [{"label": label(s["lang"]), "kind": classify(s["lang"], wanted), "index": s["index"]}
+        tracks = [{"label": label(s["lang"]), "kind": classify(s["lang"], wanted), "index": s["index"],
+                   "code": languages.canonical(s["lang"])}
                   for s in streams]
         if not tracks:
             return {"status": "review", "detail": "No audio tracks found in file", "tracks": []}
@@ -230,6 +231,7 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
         if conf >= threshold:
             t["kind"] = "whisper_want" if code in wanted else "whisper_other"
             t["label"] = f"UND → {languages.short(code)}"
+            t["code"] = code
             if code in wanted:
                 return {"status": "ok", "detail": f"Whisper: {languages.name(code)} ({conf:.0%})", "tracks": tracks}
         else:

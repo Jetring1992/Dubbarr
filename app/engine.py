@@ -84,10 +84,20 @@ def _ep_label(eps):
     return s
 
 
-def _file_langs(f):
-    """(audio codes, subtitle codes) Sonarr/Radarr recorded for one file. '' = untagged."""
+def probed_audio(app, file_id):
+    """Audio languages Dubbarr read from the file itself (ffprobe/Whisper), if it has checked it."""
+    r = db.q1("SELECT audio FROM probes WHERE app=? AND file_id=?", (app, file_id))
+    return db.jload(r["audio"], None) if r else None
+
+
+def _file_langs(f, app=None):
+    """(audio codes, subtitle codes) for one file. '' = untagged. Dubbarr's own check beats Sonarr's info."""
     mi = f.get("mediaInfo") or {}
     audio = [languages.canonical(c) for c in lang.parse_api_languages(mi.get("audioLanguages") or "")]
+    if app:
+        pa = probed_audio(app, f.get("id"))
+        if pa is not None:
+            audio = pa
     subs = [languages.canonical(c) for c in lang.parse_api_languages(mi.get("subtitles") or "")]
     return audio, subs
 
@@ -233,6 +243,32 @@ class Engine:
         if failed:
             db.log("error", f"Couldn't read languages for {failed} show(s)", "Sonarr didn't answer for them; retrying next scan.")
 
+    def job_probe_item(self, app, item_id):
+        """Read-only: open the files Sonarr says lack the primary language and check them with ffprobe (and Whisper
+        for untagged tracks). Nothing is changed; results only correct what Dubbarr shows."""
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not item:
+            return
+        flags = filters.item_flags(item)
+        files = arr.client(app).files(item_id)
+        checked = found = 0
+        for f in files:
+            if not episode_monitored(item, f.get("seasonNumber")):
+                continue
+            a, _ = _file_langs(f)
+            if flags["primary"] in a:
+                continue
+            res = lang.evaluate((f.get("mediaInfo") or {}).get("audioLanguages") or "", f.get("path"),
+                                use_whisper=flags["whisper"], wanted=flags["languages"])
+            if any("index" in t for t in res["tracks"]):
+                db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
+                     (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
+                checked += 1
+                found += res["status"] == "ok"
+        self._store_langs(app, item_id, files)
+        db.log("info", f"Checked files of {item['title']}",
+               f"Read {checked} file(s) Sonarr listed without {flags['lang_name']}: {found} actually have it.", app, item_id)
+
     def job_survey(self, app, item_id):
         """Record which audio/subtitle languages an item's files have. Reads Sonarr/Radarr only."""
         self._store_langs(app, item_id, arr.client(app).files(item_id))
@@ -244,7 +280,7 @@ class Engine:
         primary = filters.item_flags(row)["primary"]
         audio, subs, states = [], [], []
         for f in files:
-            a, s = _file_langs(f)
+            a, s = _file_langs(f, app)
             audio += a
             subs += s
             if not episode_monitored(row, f.get("seasonNumber")):
@@ -397,6 +433,9 @@ class Engine:
             return
         result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"], wanted=flags["languages"])
         ln = flags["lang_name"]
+        if any("index" in t for t in result["tracks"]):  # read from the file itself: remember it
+            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
+                 (app, f["id"], json.dumps([t.get("code", "") for t in result["tracks"]]), result["detail"], now()))
         status, detail = result["status"], result["detail"]
         label = _ep_label(feps) if app == "sonarr" else "Movie"
         release = f.get("sceneName") or os.path.basename(f.get("relativePath") or "")

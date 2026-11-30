@@ -92,6 +92,7 @@
     accept: ["/api/slots/accept", (a, ids) => ({ app: a, ids }), "Marked OK"],
     strip: ["/api/slots/strip", (a, ids) => ({ app: a, ids }), "Stripping queued"],
     stripitems: ["/api/items/strip", (a, ids) => ({ app: a, ids }), "Stripping queued"],
+    probe: ["/api/items/probe", (a, ids) => ({ app: a, ids }), "Checking files (read-only)"],
   };
 
   // ---------------------------------------------------------- "+N" language popover
