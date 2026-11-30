@@ -434,7 +434,26 @@ with TestClient(app, base_url="http://localhost") as c:
         r = c.get(p)
         check(r.status_code == 200, f"page {p} renders")
     check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")
-    check('data-search=' in c.get("/item/sonarr/1").text, "episode rows have a search button")
+    page = c.get("/item/sonarr/1").text
+    check('data-search=' in page and 'data-isearch=' in page and 'data-search-season=' in page,
+          "episode rows have search + interactive buttons, seasons have a search button")
+    check("activity" in c.get("/api/status").json(), "status reports activity for live updates")
+    # library colour filter sticks across a refresh / coming back from a show
+    c.get("/series?lang=red")
+    check('class="on"' in c.get("/series").text.split('class="legend"')[1].split("</div>")[0], "colour filter is remembered")
+    c.get("/series?lang=")
+    check('class="on"' not in c.get("/series").text.split('class="legend"')[1].split("</div>")[0], "Show all clears it")
+    # season search + interactive search
+    engine.job_force_season("sonarr", 1, 1)
+    check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%Season 1%'") is not None, "season search runs")
+    r = c.post("/api/items/releases", headers=h, json={"app": "sonarr", "item_id": 1, "episode_ids": [11]})
+    check(r.status_code == 200 and "releases" in r.json(), "interactive search lists releases")
+    rels = r.json()["releases"]
+    if rels:
+        check(all("tier" in x and "skip" in x for x in rels), "each release has Dubbarr's read")
+        settings.set("dry_run", True)
+        engine.job_manual_grab("sonarr", 1, (11,), rels[0]["guid"])
+        check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%interactive grab%'") is not None, "interactive grab runs")
     r = c.post("/api/items/probe-unknown?app=sonarr", headers=h, json={})
     check(r.status_code == 200 and "count" in r.json(), "check unknown queues read-only checks")
 

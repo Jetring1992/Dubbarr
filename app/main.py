@@ -5,9 +5,11 @@ import os
 from contextlib import asynccontextmanager
 import re
 import time
+import urllib.parse
 from datetime import datetime
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -16,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.7.1"
+__version__ = "1.8.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -275,11 +277,24 @@ def home():
     return RedirectResponse("/series", 303)
 
 
+LIB_KEYS = ("lang", "filter", "show")
+
+
 def library(request, app_name, page_title):
-    q = (request.query_params.get("q") or "").strip().lower()
-    status = request.query_params.get("status") or ""
-    fid = request.query_params.get("filter")
-    show = request.query_params.get("show") or "all"
+    # The colour filter, custom filter and monitored/unmonitored choice stick (per app) until changed, so a refresh
+    # or coming back from a show keeps them. Links only override what they set.
+    qp = dict(request.query_params)
+    ck = f"dubbarr_lib_{app_name}"
+    try:  # anything the link doesn't set comes from the last choice
+        for k, v in urllib.parse.parse_qsl(request.cookies.get(ck, "")):
+            if k in LIB_KEYS and k not in qp:
+                qp[k] = v
+    except ValueError:
+        pass
+    q = (qp.get("q") or "").strip().lower()
+    status = qp.get("status") or ""
+    fid = qp.get("filter")
+    show = qp.get("show") or "all"
     flt = filters.get(int(fid)) if fid and fid.isdigit() else None
     items = db.q("SELECT * FROM items WHERE app=? ORDER BY sort_title", (app_name,))
     if flt:
@@ -289,8 +304,11 @@ def library(request, app_name, page_title):
         items = [i for i in items if q in (i["title"] or "").lower()]
     if status:
         items = [i for i in items if i["status"] == status]
-    lstate = request.query_params.get("lang") or ""
-    if lstate in ("green", "yellow", "red", "none"):
+    lstate = qp.get("lang") or ""
+    if lstate not in ("green", "yellow", "red", "none"):
+        lstate = ""
+    states = {k: sum(1 for i in items if i.get("lang_state") == k) for k in ("green", "yellow", "red")}
+    if lstate:
         items = [i for i in items if (i.get("lang_state") or "none") == lstate]
     if show == "monitored":
         items = [i for i in items if i["monitored"]]
@@ -309,13 +327,14 @@ def library(request, app_name, page_title):
     view = "posters" if request.query_params.get("view") == "posters" else "table"
     if not request.query_params.get("view") and request.cookies.get("dubbarr_view") == "posters":
         view = "posters"
-    states = {k: sum(1 for i in items if i.get("lang_state") == k) for k in ("green", "yellow", "red")}
     unknown_unmon = db.q1("SELECT COUNT(*) n FROM items WHERE app=? AND monitored=0 AND lang_state='yellow'", (app_name,))["n"]
     resp = render(request, "library.html", view=view, states=states, unknown_unmon=unknown_unmon, lstate=lstate, app_name=app_name, page_title=page_title, items=items[:2000],
                   total=view_total, stats=stats, q=q, status=status, show=show, flt=flt,
                   filter_list=[f for f in filters.all_filters() if f["app"] in ("both", app_name)])
     if request.query_params.get("view"):
         resp.set_cookie("dubbarr_view", view, samesite="lax", max_age=365 * 86400)
+    resp.set_cookie(ck, urllib.parse.urlencode({"lang": lstate, "filter": str(flt["id"]) if flt else "", "show": show}),
+                    samesite="lax", max_age=365 * 86400, httponly=True)
     return resp
 
 
@@ -491,7 +510,10 @@ def health():
 
 @app.get("/api/status")
 def api_status():
-    return {"version": __version__, "busy": engine.current is not None, "queue": engine.queue_size(),
+    last = db.q1("SELECT MAX(id) m FROM activity")
+    return {"version": __version__, "busy": engine.current is not None or engine.queue_size() > 0,
+            "queued": engine.queue_size() + (1 if engine.current is not None else 0),
+            "activity": (last or {}).get("m") or 0, "queue": engine.queue_size(),
             "counts": counts(), "dry_run": settings.get("dry_run"), "next_scan": engine.next_full_scan}
 
 
@@ -584,6 +606,58 @@ async def api_force_search(request: Request):
     if a == "sonarr" and not eps:
         return JSONResponse({"error": "which episode?"}, 400)
     engine.enqueue("force_search", a, iid, tuple(eps))
+    return {"ok": True}
+
+
+@app.post("/api/items/search-season")
+async def api_force_season(request: Request):
+    """Season magnifying glass: search every episode in the season that lacks the language or a file."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid, season = int(data.get("item_id")), int(data.get("season"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad request"}, 400)
+    if a != "sonarr" or not db.q1("SELECT 1 FROM items WHERE app=? AND item_id=?", (a, iid)):
+        return JSONResponse({"error": "unknown show"}, 404)
+    engine.enqueue("force_season", a, iid, season)
+    return {"ok": True}
+
+
+@app.post("/api/items/releases")
+async def api_releases(request: Request):
+    """Interactive search: list what the indexers have for one episode or a movie. Nothing is grabbed."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid = int(data.get("item_id"))
+        eps = [int(x) for x in (data.get("episode_ids") or []) if str(x).strip()]
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad request"}, 400)
+    if not a or (a == "sonarr" and not eps):
+        return JSONResponse({"error": "which episode?"}, 400)
+    try:
+        return await run_in_threadpool(engine.releases_for, a, iid, eps)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, 404)
+    except arr.ArrError as e:
+        return JSONResponse({"error": f"Search failed: {e}"}, 502)
+
+
+@app.post("/api/items/grab")
+async def api_manual_grab(request: Request):
+    """Interactive search pick: delete the current file and grab this release instead."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid = int(data.get("item_id"))
+        eps = [int(x) for x in (data.get("episode_ids") or []) if str(x).strip()]
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad request"}, 400)
+    guid = str(data.get("guid") or "")
+    if not a or not guid:
+        return JSONResponse({"error": "bad request"}, 400)
+    engine.enqueue("manual_grab", a, iid, tuple(eps), guid)
     return {"ok": True}
 
 

@@ -164,7 +164,7 @@ class Engine:
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
-    URGENT = ("try", "force_search", "check_queue", "reset", "accept", "stop_waiting", "restore")
+    URGENT = ("try", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
 
     def enqueue(self, *job):
         with self.pending_lock:
@@ -626,14 +626,18 @@ class Engine:
                 return h
         return None
 
-    def _candidates(self, app, c, slot, group_slots, wanted):
+    def _candidates(self, app, c, slot, group_slots, wanted, releases=None):
+        """Releases worth grabbing, best first. Every release looked at also gets r["_tier"] (3 names the language,
+        2 Dual Audio, 1 MULTi, 0 nothing) and r["_skip"] (why Dubbarr wouldn't pick it), for interactive search."""
         rx = languages.release_rx(wanted)
         explicit = languages.release_rx(wanted, include_multi=False)
         ids = [s["slot_id"] for s in group_slots]
         blocked = {_norm(r["release"]) for r in db.q(
             f"SELECT release FROM local_blocklist WHERE app=? AND slot_id IN ({','.join('?' * len(ids))})", (app, *ids))}
         blocked |= {_norm(s["release"]) for s in group_slots if s["release"]}
-        if app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
+        if releases is not None:
+            pass
+        elif app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
             releases = c.releases(seriesId=slot["item_id"], seasonNumber=slot["season"])
         elif app == "sonarr":
             releases = c.releases(episodeId=(db.jload(slot["episode_ids"], []) or [slot["slot_id"]])[0])
@@ -657,8 +661,15 @@ class Engine:
                 want_nums = set()
         for r in releases:
             title = r.get("title") or ""
+            r["_tier"], r["_skip"] = 0, ""
             if not title:
                 continue
+            if explicit.search(title):
+                r["_tier"] = 3
+            elif languages.DUAL_RX.search(title):
+                r["_tier"] = 2
+            elif languages.MULTI_ONLY_RX.search(title):
+                r["_tier"] = 1
             if app == "sonarr" and want_ids:
                 mapped_ids = {m.get("id") for m in (r.get("mappedEpisodeInfo") or []) if m.get("id")}
                 mapped_nums = {(r.get("mappedSeasonNumber"), n) for n in (r.get("mappedEpisodeNumbers") or [])}
@@ -666,21 +677,26 @@ class Engine:
                     pass  # season pack for a group: Sonarr maps the whole season
                 elif mapped_ids and not want_ids & mapped_ids:
                     why["skipped"].append(f"{title} — Sonarr matched it to a different episode")
+                    r["_skip"] = "Sonarr matched it to a different episode"
                     continue
                 elif not mapped_ids and mapped_nums and want_nums and not want_nums & mapped_nums:
                     s_, e_ = sorted(mapped_nums)[0]
-                    why["skipped"].append(f"{title} — Sonarr matched it to {s_}x{e_:02d}" if isinstance(e_, int) else
-                                          f"{title} — Sonarr matched it to a different episode")
+                    r["_skip"] = (f"Sonarr matched it to {s_}x{e_:02d}" if isinstance(e_, int) else
+                                  "Sonarr matched it to a different episode")
+                    why["skipped"].append(f"{title} — {r['_skip']}")
                     continue
             if _norm(title) in blocked:
                 why["blocked"] += 1
+                r["_skip"] = "Already tried, or the file you have now"
                 continue
             if not rx.search(title):
                 why["no_lang_words"] += 1
+                r["_skip"] = "Name doesn't mention the language, Dual or MULTi"
                 continue
             if r.get("rejected") and not all(_rejection_ok(x) for x in _rejections(r)):
                 bad = [x for x in _rejections(r) if not _rejection_ok(x)]
                 why["rejected"].append(f"{title} — {bad[0] if bad else 'rejected'}")
+                r["_skip"] = f"Sonarr/Radarr: {bad[0] if bad else 'rejected'}"
                 continue
             # tier 3: names the language (ENG, English, Dub...); 2: Dual Audio; 1: MULTi
             if explicit.search(title):
@@ -696,9 +712,11 @@ class Engine:
                 if "fre" not in wanted and (languages.FRENCH_MARK_RX.search(title) or
                                             (tier == 1 and grp in languages.FRENCH_GROUPS)):
                     why["skipped"].append(f"{title} — French MULTi")
+                    r["_skip"] = "French MULTi (usually no English)"
                     continue  # French MULTi: French + original language, usually no English
                 if grp and grp in bad_groups:
                     why["skipped"].append(f"{title} — group keeps mislabeling")
+                    r["_skip"] = "This group keeps mislabeling languages"
                     continue  # this group's Dual Audio/MULTi releases keep turning out without the language
             r["_tier"] = tier
             good.append(r)
@@ -730,7 +748,7 @@ class Engine:
         step = 7 * DAY if now() - since < weekly else 30 * DAY
         return since, now() + step
 
-    def job_try(self, app, slot_id, act=True, manual=True, force=False):
+    def job_try(self, app, slot_id, act=True, manual=True, force=False, pick=None, verify=False):
         """Look for a release in the wanted language; replace the file if one exists, otherwise wait for the dub.
         force: the user hit the magnifying glass on this episode: search and replace no matter what Dubbarr thinks
         of the current file, monitored or not, ignoring the try limit and the hourly cap."""
@@ -774,7 +792,7 @@ class Engine:
         history = c.history(slot["item_id"])
         grab = self._find_grab(app, history, slot)
         group = [slot]
-        if app == "sonarr" and grab and grab.get("downloadId"):
+        if app == "sonarr" and grab and grab.get("downloadId") and not pick and not force:
             for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=? AND status IN ('missing','waiting') AND slot_id!=?",
                           (app, slot["item_id"], slot_id)):
                 g2 = self._find_grab(app, history, s)
@@ -782,13 +800,13 @@ class Engine:
                     group.append(s)
 
         # Last safety check before anything is deleted: is a track tagged e.g. Japanese actually the English dub?
-        if act and not force and slot["status"] in ("missing", "review"):
+        if act and not pick and (not force or verify) and slot["status"] in ("missing", "review"):
             hit = lang.verify_mislabeled(slot["path"], flags["languages"])
             if hit:
                 code, conf, idx, tagged = hit
                 self._mark_mislabeled(slot, code, conf, idx, tagged, name)
                 return
-        cands = self._candidates(app, c, slot, group, flags["languages"])
+        cands = [pick] if pick else self._candidates(app, c, slot, group, flags["languages"])
         if not cands and force and slot["status"] in ("ok", "ignored"):
             w = getattr(self, "last_search", {}) or {}
             db.log("info", f"{name}: no other release found",
@@ -990,6 +1008,89 @@ class Engine:
         db.log("info", f"{name} {slot['label'] if app == 'sonarr' else ''}: manual search".replace("  ", " "),
                "Searching for a release with the right language.", app, item_id, slot["slot_id"])
         self.job_try(app, slot["slot_id"], True, True, force=True)
+
+    BAD = ("missing", "review", "waiting", "gave_up", "nofile", "unscanned")
+
+    def job_force_season(self, app, item_id, season):
+        """Season magnifying glass: read the show's files, then search for every episode in the season that has
+        no file or no confirmed primary language. Episodes that already have it are left alone."""
+        self.job_scan_item(app, item_id, True, quiet=True)
+        name = item_title(app, item_id)
+        slots = db.q("SELECT * FROM slots WHERE app=? AND item_id=? AND season=? ORDER BY label", (app, item_id, season))
+        targets = [s for s in slots if s["status"] in self.BAD]
+        label = "Specials" if season == 0 else f"Season {season}"
+        if not targets:
+            db.log("info", f"{name} {label}: nothing to search",
+                   "Every episode in this season already has the right language (or is downloading).", app, item_id)
+            return
+        db.log("info", f"{name} {label}: season search",
+               f"Searching {len(targets)} episode(s) without the right language or without a file: "
+               + ", ".join(s["label"] for s in targets[:12]) + ("…" if len(targets) > 12 else ""), app, item_id)
+        for s in targets:
+            try:
+                self.job_try(app, s["slot_id"], True, True, force=True, verify=True)
+            except arr.ArrError as e:
+                db.log("error", f"{name} {s['label']}: search failed", str(e), app, item_id, s["slot_id"])
+
+    def releases_for(self, app, item_id, ep_ids):
+        """Interactive search (runs in the request): every release the indexers return for one episode or a movie,
+        with Dubbarr's read of each. Nothing is grabbed."""
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not item:
+            raise ValueError("unknown item")
+        c = arr.client(app)
+        flags = filters.item_flags(item)
+        slot_id = min(ep_ids) if app == "sonarr" else item_id
+        slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, slot_id))
+        if not slot:  # not scanned yet: enough of a slot to judge releases
+            release = ""
+            try:
+                for f in c.files(item_id):
+                    if app == "radarr" or set(ep_ids) & {e["id"] for e in c.episodes(item_id) if e.get("episodeFileId") == f["id"]}:
+                        release = f.get("sceneName") or os.path.basename(f.get("relativePath") or "")
+                        break
+            except arr.ArrError:
+                pass
+            slot = {"app": app, "slot_id": slot_id, "item_id": item_id, "episode_ids": json.dumps(list(ep_ids)),
+                    "season": None, "release": release}
+        rels = c.releases(episodeId=ep_ids[0]) if app == "sonarr" else c.releases(movieId=item_id)
+        self._candidates(app, c, slot, [slot], flags["languages"], releases=rels)
+        out = []
+        for r in rels:
+            q = ((r.get("quality") or {}).get("quality") or {}).get("name") or ""
+            out.append({"guid": r.get("guid"), "indexerId": r.get("indexerId"), "title": r.get("title") or "",
+                        "indexer": r.get("indexer") or "", "size": r.get("size") or 0, "quality": q,
+                        "age": r.get("ageHours") if r.get("ageHours") is not None else (r.get("age") or 0) * 24,
+                        "seeders": r.get("seeders"), "leechers": r.get("leechers"), "protocol": r.get("protocol") or "",
+                        "score": r.get("customFormatScore") or 0, "tier": r.get("_tier", 0), "skip": r.get("_skip", ""),
+                        "rejections": _rejections(r), "_raw": r})
+        out.sort(key=lambda x: (not x["skip"], x["tier"], x["score"], x["seeders"] or 0), reverse=True)
+        self._release_cache = {k: v for k, v in (getattr(self, "_release_cache", {}) or {}).items() if now() - v[0] < 3600}
+        for x in out:
+            self._release_cache[(app, x["guid"])] = (now(), x.pop("_raw"))
+        return {"releases": out, "language": flags["lang_name"], "current": slot.get("release") or ""}
+
+    def job_manual_grab(self, app, item_id, ep_ids, guid):
+        """Interactive search pick: replace this episode's (or movie's) file with the chosen release."""
+        hit = (getattr(self, "_release_cache", {}) or {}).get((app, guid))
+        name = item_title(app, item_id)
+        if not hit:
+            db.log("error", f"{name}: grab expired", "That search result is too old. Search again and pick it.", app, item_id)
+            return
+        self.job_scan_item(app, item_id, True, quiet=True)
+        want = set(ep_ids or [])
+        slot = next((s for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=?", (app, item_id))
+                     if app == "radarr" or set(db.jload(s["episode_ids"], []) or [s["slot_id"]]) & want), None)
+        if not slot:
+            db.log("error", f"{name}: couldn't grab", "That episode isn't in Sonarr's list any more.", app, item_id)
+            return
+        if slot["status"] == "replacing":
+            db.log("info", f"{name} {slot['label']}: already replacing", "A replacement is already downloading.",
+                   app, item_id, slot["slot_id"])
+            return
+        db.log("info", f"{name} {slot['label'] if app == 'sonarr' else ''}: interactive grab".replace("  ", " "),
+               hit[1].get("title") or "", app, item_id, slot["slot_id"])
+        self.job_try(app, slot["slot_id"], True, True, force=True, pick=hit[1])
 
     def job_waiting_checks(self):
         due = db.q("SELECT * FROM slots WHERE status='waiting' AND (next_check IS NULL OR next_check<=?) LIMIT 20", (now(),))

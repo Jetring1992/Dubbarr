@@ -32,6 +32,159 @@
   }
   window.dubbarr = { api, toast };
 
+  // ---------------------------------------------------------- live updates (no manual refresh)
+  // Polls /api/status: the top corner shows Working… / Complete, and pages that show results (a show, the library,
+  // queue, activity) quietly refresh their content when Dubbarr finishes something.
+  (function live() {
+    const mode = $(".topmode");
+    if (!mode) return;
+    const path = location.pathname;
+    const isItem = path.startsWith("/item/");
+    const isList = /^\/(series|movies|queue|activity)/.test(path);
+    let wasBusy = mode.dataset.busy === "1", lastAct = null, lastSwap = 0, doneTimer = null, swapping = false;
+
+    function paint(st, done) {
+      mode.textContent = "";
+      if (st.busy) {
+        mode.appendChild(el("span", "g", "Working…" + (st.queued > 1 ? " (" + st.queued + " queued)" : "")));
+        mode.appendChild(document.createTextNode(" · "));
+      } else if (done) {
+        mode.appendChild(el("span", "g", "Complete ✓"));
+        mode.appendChild(document.createTextNode(" · "));
+      }
+      mode.appendChild(st.dry_run ? el("span", "y", "Dry run") : el("span", "g", "Live"));
+    }
+    function userBusy() {
+      return $(".modal-scrim") || $$("input[type=checkbox]:checked").some((c) => c.closest("table, .posters")) ||
+        (document.activeElement && document.activeElement.matches("input, select, textarea"));
+    }
+    async function swap() {
+      if (swapping || userBusy()) return;
+      swapping = true; lastSwap = Date.now();
+      try {
+        const r = await fetch(location.href, { credentials: "same-origin" });
+        if (!r.ok) return;
+        const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+        const fresh = doc.querySelector("main.main"), cur = $("main.main");
+        if (!fresh || !cur) return;
+        const open = new Set($$("details", cur).filter((d) => d.open).map((d) => (d.querySelector("summary h2") || {}).textContent));
+        const closed = new Set($$("details", cur).filter((d) => !d.open).map((d) => (d.querySelector("summary h2") || {}).textContent));
+        const y = window.scrollY;
+        cur.innerHTML = fresh.innerHTML;
+        $$("details", cur).forEach((d) => {
+          const k = (d.querySelector("summary h2") || {}).textContent;
+          if (open.has(k)) d.open = true; else if (closed.has(k)) d.open = false;
+        });
+        window.scrollTo(0, y);
+      } catch (e) { /* try again next time */ } finally { swapping = false; }
+    }
+    async function tick() {
+      let st;
+      try {
+        const r = await fetch("/api/status", { credentials: "same-origin" });
+        if (!r.ok) throw new Error();
+        st = await r.json();
+      } catch (e) { setTimeout(tick, 15000); return; }
+      const finished = wasBusy && !st.busy;
+      const changed = lastAct !== null && st.activity !== lastAct;
+      if (finished) {
+        paint(st, true);
+        clearTimeout(doneTimer);
+        doneTimer = setTimeout(() => { if (!wasBusy) paint(st, false); }, 8000);
+      } else if (st.busy || !doneTimer) {
+        paint(st, false);
+      }
+      if (st.busy) { clearTimeout(doneTimer); doneTimer = null; }
+      // a show page refreshes whenever something new is logged; long lists only when the work is done
+      if ((isItem && (changed || finished) && Date.now() - lastSwap > 4000) || (isList && finished)) swap();
+      wasBusy = st.busy; lastAct = st.activity;
+      setTimeout(tick, document.hidden ? 20000 : (st.busy ? 3000 : 8000));
+    }
+    setTimeout(tick, 2000);
+  })();
+
+  // ---------------------------------------------------------- interactive search (like Sonarr's)
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  function fmtSize(b) {
+    if (!b) return "";
+    const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+    return b.toFixed(i >= 3 ? 1 : 0) + " " + u[i];
+  }
+  function fmtAge(h) {
+    if (h === null || h === undefined) return "";
+    if (h < 24) return Math.round(h) + "h";
+    const d = Math.round(h / 24);
+    return d < 365 ? d + "d" : (d / 365).toFixed(1) + "y";
+  }
+  async function interactive(btn) {
+    const body = { app: btn.dataset.app, item_id: btn.dataset.item,
+                   episode_ids: btn.dataset.isearch ? btn.dataset.isearch.split(",") : [] };
+    const scrim = el("div", "modal-scrim");
+    const box = el("div", "modal");
+    box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true");
+    const head = el("div", "modal-head");
+    head.appendChild(el("h2", "", "Interactive search · " + btn.dataset.label));
+    const x = el("button", "ico", "✕"); x.type = "button"; x.setAttribute("aria-label", "Close");
+    head.appendChild(x);
+    const content = el("div", "modal-body");
+    content.appendChild(el("div", "sub", "Searching the indexers through Sonarr/Radarr… this can take up to a minute."));
+    box.appendChild(head); box.appendChild(content); scrim.appendChild(box); document.body.appendChild(scrim);
+    const close = () => scrim.remove();
+    x.addEventListener("click", close);
+    scrim.addEventListener("click", (ev) => { if (ev.target === scrim) close(); });
+    document.addEventListener("keydown", function esc(ev) { if (ev.key === "Escape") { close(); document.removeEventListener("keydown", esc); } });
+    let res;
+    try { res = await api("/api/items/releases", body); }
+    catch (err) { content.textContent = err.message; return; }
+    content.textContent = "";
+    const rels = res.releases || [];
+    const ln = res.language || "English";
+    content.appendChild(el("div", "sub", rels.length + " release" + (rels.length === 1 ? "" : "s") +
+      (res.current ? " · you have: " + res.current : "") +
+      ". Picking one deletes the current file and grabs it, even if Dubbarr would have skipped it."));
+    if (!rels.length) return;
+    const wrap = el("div", "tablewrap"), t = el("table"), th = el("thead"), hr = el("tr");
+    ["Language", "Release", "Quality", "Size", "Age", "Peers", "Score", ""].forEach((h) => hr.appendChild(el("th", "", h)));
+    th.appendChild(hr); t.appendChild(th);
+    const tb = el("tbody");
+    const TIER = { 3: [ln, "b-ok"], 2: ["Dual Audio", "b-ok"], 1: ["MULTi", "b-wait"], 0: ["Not named", "b-off"] };
+    rels.forEach((r) => {
+      const tr = el("tr", r.skip ? "dim" : "");
+      const tc = el("td"); const tier = TIER[r.tier] || TIER[0];
+      tc.appendChild(el("span", "badge " + tier[1], tier[0])); tr.appendChild(tc);
+      const nc = el("td", "mono"); nc.style.overflowWrap = "anywhere";
+      nc.appendChild(el("div", "", r.title));
+      const why = [r.indexer, r.protocol].filter(Boolean).join(" · ");
+      nc.appendChild(el("div", "sub", why));
+      if (r.skip) nc.appendChild(el("div", "sub warn", "Dubbarr would skip: " + r.skip));
+      (r.rejections || []).slice(0, 2).forEach((rj) => nc.appendChild(el("div", "sub", "Sonarr/Radarr: " + rj)));
+      tr.appendChild(nc);
+      tr.appendChild(el("td", "", r.quality));
+      tr.appendChild(el("td", "", fmtSize(r.size)));
+      tr.appendChild(el("td", "", fmtAge(r.age)));
+      tr.appendChild(el("td", "", r.protocol === "torrent" ? (r.seeders || 0) + "/" + (r.leechers || 0) : ""));
+      tr.appendChild(el("td", "", String(r.score || 0)));
+      const gc = el("td"); const g = el("button", "btn sm acc", "Grab"); g.type = "button";
+      g.addEventListener("click", async () => {
+        const warn = r.tier ? "" : "\n\nThe name doesn't mention " + ln + ", Dual or MULTi.";
+        if (!confirm("Grab this release?\n\n" + r.title + "\n\nThe current file is deleted first." + warn)) return;
+        try {
+          await api("/api/items/grab", { app: body.app, item_id: body.item_id, episode_ids: body.episode_ids, guid: r.guid });
+          toast("Grabbing: see Activity"); close(); setTimeout(() => location.reload(), 2500);
+        } catch (err) { toast(err.message, true); }
+      });
+      gc.appendChild(g); tr.appendChild(gc);
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb); wrap.appendChild(t); content.appendChild(wrap);
+  }
+
   // ---------------------------------------------------------- side menu (Sonarr-style)
   const menuBtn = $("#menu-btn"), scrim = $("#scrim");
   const mobile = () => window.matchMedia("(max-width:1100px)").matches;
@@ -76,7 +229,7 @@
         .catch((err) => { t.checked = !t.checked; toast(err.message, true); });
     } else if (t.matches("[data-nav-select]")) {
       const u = new URL(location.href);
-      if (t.value) u.searchParams.set(t.name, t.value); else u.searchParams.delete(t.name);
+      u.searchParams.set(t.name, t.value);  // keep empty values: they clear the remembered choice
       location.href = u.toString();
     }
   });
@@ -140,6 +293,19 @@
       } catch (err) { toast(err.message, true); }
       return;
     }
+    const ss = e.target.closest("[data-search-season]");
+    if (ss) {
+      e.preventDefault(); e.stopPropagation();
+      if (!confirm("Search " + ss.dataset.label + "?\n\nEvery episode in it without the right language (or without a file) gets searched. Where a release is found, that episode's current file is deleted and replaced. Episodes that are already fine are left alone.")) return;
+      try {
+        await api("/api/items/search-season", { app: ss.dataset.app, item_id: ss.dataset.item, season: ss.dataset.searchSeason });
+        toast("Searching " + ss.dataset.label + ": see Activity");
+        setTimeout(() => location.reload(), 2500);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    const is = e.target.closest("[data-isearch]");
+    if (is) { e.preventDefault(); interactive(is); return; }
     const fs = e.target.closest("[data-search]");
     if (fs) {
       e.preventDefault();

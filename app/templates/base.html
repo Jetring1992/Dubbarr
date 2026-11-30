@@ -13,7 +13,7 @@
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
   </button>
   <a class="brand" href="/"><img src="/static/logo.svg" alt=""> Dubbarr</a>
-  <span class="topmode">{% if busy %}<span class="g">Working…{% if queued > 1 %} ({{ queued }} queued){% endif %}</span> · {% endif %}{% if dry_run %}<span class="y">Dry run</span>{% else %}<span class="g">Live</span>{% endif %}</span>
+  <span class="topmode" data-dry="{{ 1 if dry_run else 0 }}" data-busy="{{ 1 if busy else 0 }}">{% if busy %}<span class="g">Working…{% if queued > 1 %} ({{ queued }} queued){% endif %}</span> · {% endif %}{% if dry_run %}<span class="y">Dry run</span>{% else %}<span class="g">Live</span>{% endif %}</span>
 </header>
 <div class="scrim" id="scrim" hidden></div>
 <div class="layout">

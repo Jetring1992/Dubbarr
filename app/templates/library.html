@@ -20,8 +20,8 @@
       <option value="unmonitored" {{ 'selected' if show == 'unmonitored' }}>Unmonitored</option>
     </select>
     <div class="seg" role="group" aria-label="View">
-      <a class="btn sm {{ 'acc' if view == 'posters' }}" href="?view=posters{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Posters</a>
-      <a class="btn sm {{ 'acc' if view == 'table' }}" href="?view=table{% if flt %}&filter={{ flt.id }}{% endif %}" style="height:30px;border:0">Table</a>
+      <a class="btn sm {{ 'acc' if view == 'posters' }}" href="?view=posters" style="height:30px;border:0">Posters</a>
+      <a class="btn sm {{ 'acc' if view == 'table' }}" href="?view=table" style="height:30px;border:0">Table</a>
     </div>
     {% if unknown_unmon %}<button class="btn acc" data-post="/api/items/probe-unknown?app={{ app_name }}" data-confirm="Check the audio language of {{ unknown_unmon }} unmonitored {{ 'show' if app_name == 'sonarr' else 'movie' }}{{ 's' if unknown_unmon != 1 }} with unknown audio? Read-only: nothing is changed or replaced. Whisper can take a while." data-done="Checking languages: results show up as each one finishes" title="Read-only check of unmonitored items with unknown audio (yellow)">Check unknown ({{ unknown_unmon }})</button>{% endif %}
     <button class="btn pri" data-post="/api/scan" data-done="Full scan queued">Scan monitored</button>
@@ -41,13 +41,13 @@
   <a class="stat" href="?status=review{% if flt %}&filter={{ flt.id }}{% endif %}"><span>Needs review</span><b style="color:#d4bcff">{{ stats.review }}</b></a>
 </div>
 
-{% set base = '?view=' ~ view ~ ('&filter=' ~ flt.id if flt else '') %}
+{% set base = '?view=' ~ view ~ '&filter=' ~ (flt.id if flt else '') ~ '&show=' ~ show %}
 <div class="legend">
   <span>Primary language ({{ default_lang() }} unless a filter says otherwise):</span>
   <a href="{{ base }}&lang=green" class="{{ 'on' if lstate == 'green' }}"><span class="cdot green"></span>Has it · {{ states.green }}</a>
   <a href="{{ base }}&lang=yellow" class="{{ 'on' if lstate == 'yellow' }}"><span class="cdot yellow"></span>Unknown · {{ states.yellow }}</a>
   <a href="{{ base }}&lang=red" class="{{ 'on' if lstate == 'red' }}"><span class="cdot red"></span>Missing · {{ states.red }}</a>
-  {% if lstate %}<a href="{{ base }}">Show all</a>{% endif %}
+  {% if lstate %}<a href="{{ base }}&lang=">Show all</a>{% endif %}
 </div>
 <div class="sub" style="margin:-6px 0 0">Languages: <span class="lb lp">ENG</span> primary · <span class="lb ls">JPN</span> secondary · <span class="lb lo">+3</span> other languages (open the show to see them all; untagged tracks count here too). Shown for every {{ 'show' if app_name == 'sonarr' else 'movie' }}, monitored or not; read from {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} without touching your files.</div>
 <div class="selbar">
