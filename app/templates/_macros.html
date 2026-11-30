@@ -4,11 +4,18 @@
 {%- else -%}<span style="color:var(--dim)">{{ empty }}</span>{%- endfor -%}
 {%- endmacro %}
 
-{% macro langs_compact(codes, primary, secondary, empty='—') -%}
+{% macro langs_compact(codes, primary, secondary, empty='—', pop=true) -%}
 {%- set keep = [] -%}{%- set rest = [] -%}
 {%- for c in codes -%}{%- if c and (c == primary or c in secondary) -%}{%- set _ = keep.append(c) -%}{%- else -%}{%- set _ = rest.append(c) -%}{%- endif -%}{%- endfor -%}
+{%- set shown = rest[:2] if primary not in keep else [] -%}
+{%- set hidden = rest[2:] if primary not in keep else rest -%}
 {%- if primary in keep -%}<span class="lb lp" title="{{ primary|langname }}">{{ primary|upper }}</span>{%- endif -%}
 {%- for c in keep if c != primary -%}<span class="lb ls" title="{{ c|langname }}">{{ c|upper }}</span>{%- endfor -%}
-{%- if rest -%}<span class="lb lo more" title="{% for c in rest %}{{ c|langname if c else 'Untagged' }}{{ ', ' if not loop.last }}{% endfor %}">+{{ rest|length }}</span>{%- endif -%}
+{%- for c in shown -%}<span class="lb {{ 'lu' if not c else 'lo' }}" title="{{ c|langname if c else 'No language tag' }}">{{ (c or 'und')|upper }}</span>{%- endfor -%}
+{%- if hidden -%}
+{%- set all = [] -%}{%- for c in codes -%}{%- set _ = all.append(c|langname if c else 'Untagged') -%}{%- endfor -%}
+{%- if pop -%}<button type="button" class="lb lo more" data-langs="{{ all|join('|') }}" aria-haspopup="dialog" aria-label="Show all {{ codes|length }} languages">+{{ hidden|length }}</button>
+{%- else -%}<span class="lb lo">+{{ hidden|length }}</span>{%- endif -%}
+{%- endif -%}
 {%- if not codes -%}<span style="color:var(--dim)">{{ empty }}</span>{%- endif -%}
 {%- endmacro %}

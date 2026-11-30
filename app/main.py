@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 from . import arr, auth, db, filters, lang, languages, notify, settings
 from .engine import engine
 
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -349,7 +349,7 @@ def item_page(request: Request, app_name: str, item_id: int):
                     label = f"S{fe[0].get('seasonNumber', 0):02d}E{fe[0].get('episodeNumber', 0):02d}" + \
                         (f"-E{fe[-1].get('episodeNumber', 0):02d}" if len(fe) > 1 else "")
                 preview.append({"label": label, "season": fe[0].get("seasonNumber") if fe else None, "audio": a,
-                                "subs": sb, "release": f.get("sceneName") or f.get("relativePath") or "",
+                                "subs": sb, "release": f.get("sceneName") or os.path.basename(f.get("relativePath") or ""),
                                 "has_primary": flags["primary"] in a})
             preview.sort(key=lambda r: (-(r["season"] or 0), r["label"]))
         except arr.ArrError as e:

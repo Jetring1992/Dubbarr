@@ -361,7 +361,7 @@ class Engine:
         ln = flags["lang_name"]
         status, detail = result["status"], result["detail"]
         label = _ep_label(feps) if app == "sonarr" else "Movie"
-        release = f.get("sceneName") or f.get("relativePath") or ""
+        release = f.get("sceneName") or os.path.basename(f.get("relativePath") or "")
         group = f.get("releaseGroup") or ""
         attempts = prev["attempts"] if prev else 0
         was = prev["status"] if prev else None

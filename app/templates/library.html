@@ -70,7 +70,7 @@
         {% if not i.monitored %}<span class="unmon">Not monitored</span>{% endif %}
       </div>
       <span class="t">{{ i.title }}</span>
-      <span>{{ langs_compact(i.audio, i.primary, i.secondary, '') }}</span>
+      <span>{{ langs_compact(i.audio, i.primary, i.secondary, '', false) }}</span>
     </a>
     {% endfor %}
   </div>

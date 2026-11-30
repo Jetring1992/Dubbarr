@@ -94,6 +94,36 @@
     stripitems: ["/api/items/strip", (a, ids) => ({ app: a, ids }), "Stripping queued"],
   };
 
+  // ---------------------------------------------------------- "+N" language popover
+  let pop = null, popBtn = null;
+  function closePop() {
+    if (pop) { pop.remove(); pop = null; }
+    if (popBtn) { popBtn.setAttribute("aria-expanded", "false"); popBtn = null; }
+  }
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.more[data-langs]");
+    if (!btn) { if (pop && !e.target.closest(".langpop")) closePop(); return; }
+    e.preventDefault(); e.stopPropagation();
+    const same = btn === popBtn;
+    closePop();
+    if (same) return;
+    pop = document.createElement("div");
+    pop.className = "langpop"; pop.setAttribute("role", "dialog"); pop.setAttribute("aria-label", "All languages");
+    const names = btn.dataset.langs.split("|");
+    const h = document.createElement("div"); h.className = "h"; h.textContent = names.length + " language" + (names.length === 1 ? "" : "s");
+    const list = document.createElement("div");
+    names.forEach((n) => { const s = document.createElement("span"); s.className = "lb lo"; s.textContent = n; list.appendChild(s); });
+    pop.append(h, list);
+    document.body.appendChild(pop);
+    const r = btn.getBoundingClientRect();
+    const left = Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8);
+    pop.style.left = Math.max(8, left) + "px";
+    pop.style.top = (window.scrollY + r.bottom + 6) + "px";
+    btn.setAttribute("aria-expanded", "true"); popBtn = btn;
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && pop) { const b = popBtn; closePop(); if (b) b.focus(); } });
+  window.addEventListener("resize", closePop);
+
   document.addEventListener("click", async (e) => {
     const mb = e.target.closest("[data-monitor]");
     if (mb) {
