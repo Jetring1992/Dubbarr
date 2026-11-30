@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -366,6 +366,8 @@ def item_page(request: Request, app_name: str, item_id: int):
     strips = {}
     for r in db.q("SELECT * FROM strips WHERE app=? AND item_id=? AND status='done' ORDER BY id", (app_name, item_id)):
         strips[r["slot_id"]] = r
+    kept = {r["slot_id"]: r for r in db.q("SELECT * FROM replaced WHERE app=? AND item_id=? AND status='kept'",
+                                           (app_name, item_id))}
     flags = filters.item_flags(item)
     preview, preview_error = [], None
     if True:  # every file's languages, read-only from Sonarr/Radarr (also used for the summary)
@@ -420,7 +422,7 @@ def item_page(request: Request, app_name: str, item_id: int):
     order = lambda d: sorted(d.items(), key=lambda kv: (kv[0] != flags["primary"], kv[0] not in flags["secondary"], -kv[1],
                                                         languages.name(kv[0]) if kv[0] else "~"))
     summary = {"files": len(real), "audio": order(audio_count), "subs": order(sub_count)}
-    return render(request, "item.html", preview=preview, preview_error=preview_error, summary=summary, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
+    return render(request, "item.html", preview=preview, preview_error=preview_error, summary=summary, kept=kept, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
                   app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
 
 
@@ -493,10 +495,19 @@ def filters_page(request: Request):
                   options={k: sorted(v, key=str.lower)[:300] for k, v in options.items()})
 
 
+def _media_writable():
+    """Can Dubbarr move files where Sonarr/Radarr keep them? Checked on a real file's folder when there is one."""
+    for r in db.q("SELECT path FROM slots WHERE path IS NOT NULL AND path!='' LIMIT 20"):
+        d = os.path.dirname(settings.map_path(r["path"]))
+        if os.path.isdir(d):
+            return os.access(d, os.W_OK)
+    return os.path.isdir("/media") and os.access("/media", os.W_OK)
+
+
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request):
     base = str(request.base_url).rstrip("/")
-    return render(request, "settings.html", s=settings.all_public(), base_url=base,
+    return render(request, "settings.html", s=settings.all_public(), base_url=base, media_writable=_media_writable(),
                   whisper_ok=lang.whisper_available(), username=(db.q1("SELECT username FROM users") or {}).get("username", ""),
                   events=notify.EVENTS, welcome=request.query_params.get("welcome"))
 
@@ -715,6 +726,14 @@ async def api_probe_unknown(request: Request):
     return {"ok": True, "count": len(rows)}
 
 
+@app.post("/api/replaced/{rid}/restore")
+async def api_restore_replaced(rid: int):
+    if not db.q1("SELECT 1 FROM replaced WHERE id=? AND status='kept'", (rid,)):
+        return JSONResponse({"error": "That original isn't kept any more"}, 404)
+    engine.enqueue("restore_original", rid)
+    return {"ok": True}
+
+
 @app.post("/api/strips/{strip_id}/restore")
 async def api_restore(strip_id: int):
     engine.enqueue("restore", strip_id)
@@ -771,14 +790,14 @@ SETTING_TYPES = {
     "whisper_enabled": bool, "verify_before_replace": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
     "path_mappings": str, "language_keywords": str, "primary_language": str, "secondary_languages": list,
     "strip_default": bool, "strip_subtitles": bool, "strip_auto_hours": int, "strip_skip_hardlinks": bool,
-    "set_default_track": bool, "recycle_days": int, "skip_specials": bool,
+    "set_default_track": bool, "recycle_days": int, "replace_keep_originals": bool, "replace_keep_days": int, "skip_specials": bool,
     "notify_urls": str, "notify_events": list, "digest_enabled": bool,
     "plex_url": str, "plex_token": str, "plex_path_mappings": str,
     "auth_method": str, "auth_required": str,
 }
 LIMITS = {"scan_interval_min": (5, 1440), "max_actions_per_hour": (1, 100), "max_attempts": (1, 10),
           "replace_timeout_hours": (6, 336), "wait_weekly_weeks": (1, 52), "wait_cutoff_months": (0, 60),
-          "whisper_clips": (1, 6), "strip_auto_hours": (0, 720), "recycle_days": (1, 90)}
+          "whisper_clips": (1, 6), "strip_auto_hours": (0, 720), "recycle_days": (1, 90), "replace_keep_days": (1, 180)}
 
 
 @app.post("/api/settings")

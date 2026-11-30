@@ -7,9 +7,12 @@ Dubbarr checks the files in Sonarr and Radarr for an audio track in **the langua
 - **Primary + secondary languages:** the **primary** language is required (English out of the box); **secondary** languages are allowed to stay but don't count toward passing. Set defaults in Settings and override per filter. For example, Anime: primary English, secondary Japanese; a "Latino" filter: primary Spanish.
 - **Passes** any file with a track in that language, no matter how many other languages it has.
 - **Flags** files without it and notifies you. You keep the file until something better exists.
-- **Try again** (by button, or automatically per filter) checks the indexers for a release in that language first. Only if one exists does Dubbarr blocklist the bad release, delete the file, re-monitor the episode and grab the new one.
+- **Try again** (by button, or automatically per filter) checks the indexers for a release in that language first. Only if one exists does Dubbarr blocklist the bad release, remove the file, re-monitor the episode and grab the new one.
+- **Undo for replacements:** with media mounted read/write, the file being replaced is moved into a hidden `.dubbarr-recycle` folder next to it instead of being deleted. If the replacement goes wrong, **Restore original** puts it back. Once the new file arrives with the right language, the kept original is deleted for good (or after 14 days if it never checks out).
+- **Search like Sonarr:** a magnifying glass on every episode (or movie) and every season searches for a release in your language, monitored or not. **Interactive search** lists what the indexers have, with Dubbarr's read of each release's language, and lets you pick one.
+- **Check languages:** read-only checks for unmonitored shows whose audio language is unknown, one show at a time or all of them from the library.
 - **Waits for dubs:** if no release in that language exists yet, the episode goes to *Waiting for dub*. Dubbarr checks weekly, then monthly, with no time limit by default, and keeps your current file in the meantime.
-- **Strips extra tracks (optional):** once a file has primary-language audio, Dubbarr can remove audio and subtitle tracks in languages you don't keep. English + Japanese stays, Portuguese/Spanish/etc. go. No re-encoding, and the original is kept for 7 days.
+- **Strips extra tracks (optional):** once a file has primary-language audio, Dubbarr can remove audio and subtitle tracks in languages you don't keep. English + Japanese stays, Portuguese/Spanish/etc. go. No re-encoding, and the original is kept for 7 days by default (adjustable) with a Restore button.
 - **Listens to untagged tracks:** when a track has no language tag, Whisper (running locally) listens to a few clips to decide. If it isn't sure, the file goes to *Needs review* and nothing is deleted.
 
 ## How a replacement works
@@ -18,7 +21,7 @@ Dubbarr checks the files in Sonarr and Radarr for an audio track in **the langua
 2. Dubbarr reads `audioLanguages` from Sonarr/Radarr's API, which needs no disk access. Before failing a file, it confirms with `ffprobe` if the media folder is mounted.
 3. **Language not found → Missing language.** You get a notification.
 4. **Try again:** Dubbarr runs Sonarr's interactive search and looks for releases whose names mention the language (e.g. *ENG / English / Dub*, *Latino / Castellano / SPA*, *VF / TRUEFRENCH*). Those rank first, then *Dual Audio*, then *MULTi*. French-scene MULTi releases (VFF/TRUEFRENCH tags or known French groups, which usually mean French + the original language) are skipped unless French is your language, as are Dual Audio/MULTi releases from groups that keep mislabeling, and "MULTi-SUB" (subtitles only). You can edit the words per language in Settings. It skips releases that are blocklisted, below your profile's minimum score, or have already failed.
-   - **Found one:** delete the file → re-monitor (undoes Sonarr's *Unmonitor Deleted Episodes*) → grab the new release → mark the old grab failed, which blocklists it. Grabbing before marking failed means Sonarr's own *Redownload Failed* search sees the queue and doesn't grab something else.
+   - **Found one:** keep the original in `.dubbarr-recycle` (if media is read/write) → have Sonarr/Radarr remove the file → re-monitor (undoes Sonarr's *Unmonitor Deleted Episodes*) → grab the new release → mark the old grab failed, which blocklists it. Grabbing before marking failed means Sonarr's own *Redownload Failed* search sees the queue and doesn't grab something else.
    - **Found nothing:** *Waiting for dub*. Nothing is deleted.
 5. The new file gets checked on import. If it still doesn't have the language, the loop repeats, up to *Max tries* (3 by default), then it stops and tells you.
 6. **Season packs:** if several failed episodes came from the same download, they're handled together and a season pack is preferred.
@@ -36,25 +39,24 @@ Turn on **Strip other audio and subtitle tracks** in a filter (or for everything
 
 - It only runs on files that already have primary-language audio, and never removes the last audio track.
 - Video, chapters and fonts/attachments are always kept. Untagged subtitles are kept, and forced subtitles in your languages are kept.
-- It remuxes with ffmpeg (no re-encode), checks the new file (same video, same length, expected tracks), then swaps it in. The original goes to a hidden `.dubbarr-recycle` folder next to the file for 7 days, with a **Restore original** button on the item page.
+- It remuxes with ffmpeg (no re-encode), checks the new file (same video, same length, expected tracks), then swaps it in. The original goes to a hidden `.dubbarr-recycle` folder next to the file (a rename on the same disk, nothing is copied) for 7 days by default, with a **Restore original** button on the item page. On Unraid it follows the share's cache/mover settings like any other file.
 - It optionally makes the primary-language audio the default track (so Plex starts in English), and writes the language tag on untagged tracks Whisper identified.
 - New imports are stripped automatically within 24 hours of import, while they're still on your SSD cache if you use one. Older files have a **Strip** button and a bulk *Strip extra tracks* action.
 - Files still hardlinked to a seeding torrent are skipped by default.
-- **Requires the media folder mounted read/write.** Leave it read-only if you don't use stripping.
+- **Requires the media folder mounted read/write.** Leave it read-only if you don't use stripping or kept originals.
 
 ## Install
 
 ### Unraid
 
 1. Docker → Add Container → Template: paste the URL of [`unraid/dubbarr.xml`](unraid/dubbarr.xml) (or fill in the fields from it).
-2. Map `/config` to appdata and your media share **read-only**.
+2. Map `/config` to appdata and your media share. **Read-only** is enough for checking and replacing; **read/write** is needed for track stripping and for keeping originals of replaced files.
 3. Open `http://SERVER:6363` and create your login.
 
 ### Docker Compose
 
 See [`docker-compose.yml`](docker-compose.yml). It runs read-only, drops all capabilities except the three needed to switch to `PUID/PGID`, and sets `no-new-privileges`.
 
-> **Private repo note:** while this repo and its package are private, Unraid can't pull `ghcr.io/jetring1992/dubbarr` without logging in. Either make the package public (GitHub → Packages → dubbarr → Package settings → Change visibility), or build on the server: `docker build -t dubbarr .`, then use `dubbarr` as the repository.
 
 ## First-time setup
 
@@ -62,7 +64,7 @@ See [`docker-compose.yml`](docker-compose.yml). It runs read-only, drops all cap
 2. **Webhooks:** in Sonarr *and* Radarr go to Settings → Connect → + → Webhook. Paste the URL shown on Dubbarr's Settings page and tick *On Import*, *On Upgrade* and *On Series/Movie Added*.
 3. **Filters → New filter**, for example **Anime**: *Series type is anime* OR *Tag is anime*. Turn on *Monitor everything that matches now* and *Auto-monitor new matches*. Turn on *Replace automatically* if you don't want to click Try again yourself.
 4. Leave **Dry run** on for the first scan. The Activity page shows exactly what Dubbarr *would* do. When it looks right, turn dry run off.
-5. **Recommended in Sonarr/Radarr:** turn on Settings → Media Management → **Recycle Bin**, so anything Dubbarr deletes can be recovered.
+5. **Undo safety:** mount media read/write so Dubbarr keeps the original of every replacement until the new file checks out. With media read-only, replaced files are deleted by Sonarr/Radarr, so they only go to a recycle bin if you turned on Settings → Media Management → **Recycle Bin** there.
 
 ### Keep bad files off your hard drives (Unraid)
 
@@ -74,7 +76,8 @@ If your media share writes straight to the array, every import, good or bad, is 
 |---|---|---|
 | Primary language | English | Required. Filters can set their own |
 | Secondary languages | none | Kept when stripping; don't count toward passing |
-| Track cleanup | off | Per filter, or for everything. Auto-strips imports from the last 24 h; originals kept 7 days |
+| Track cleanup | off | Per filter, or for everything. Auto-strips imports from the last 24 h; originals kept 7 days by default |
+| Keep originals of replaced files | on | Needs media read/write. Deleted once the replacement checks out, or after 14 days |
 | Dry run | on | Log only, change nothing |
 | Max replacements per hour | 5 | Keeps a first big scan from hammering your indexers |
 | Max tries | 3 | Replacements per episode before giving up |

@@ -22,6 +22,7 @@ time.sleep(1.5)
 
 from app import db, settings  # noqa: E402
 from app.engine import engine  # noqa: E402
+from app import engine as engine_mod  # noqa: E402
 from app.main import app  # noqa: E402
 
 ok = True
@@ -126,8 +127,15 @@ with TestClient(app, base_url="http://localhost") as c:
 
     # ---- live replace
     settings.set("dry_run", False)
+    keepdir = tempfile.mkdtemp(prefix="dubbarr-keep-")
+    orig102 = os.path.join(keepdir, "S01E02.mkv")
+    open(orig102, "wb").write(b"original")
+    mock_arr.S["files"][102]["path"] = orig102
     mock_arr.calls.clear()
     engine.job_try("sonarr", 12, True, True)
+    kept = db.q1("SELECT * FROM replaced WHERE slot_id=12 AND status='kept'")
+    check(kept and not os.path.exists(orig102) and os.path.isfile(kept["recycle_path"]) and
+          ".dubbarr-recycle" in kept["recycle_path"], "original moved to .dubbarr-recycle before Sonarr deletes it")
     names = [x[0] for x in mock_arr.calls]
     check(("delete_episodefile", 102) in mock_arr.calls, "deleted the file Sonarr currently has for the episode")
     check(names.index("delete_episodefile") < names.index("monitor") < names.index("grab") < names.index("mark_failed"),
@@ -427,6 +435,31 @@ with TestClient(app, base_url="http://localhost") as c:
     check(c.post("/api/items/search", headers=h, json={"app": "sonarr", "item_id": 1}).status_code == 400,
           "search API needs an episode for shows")
     settings.set("dry_run", True)
+
+    # ---- kept originals: deleted once the replacement checks out, or put back with Restore
+    rp = os.path.join(keepdir, ".dubbarr-recycle", "1-settle.mkv")
+    os.makedirs(os.path.dirname(rp), exist_ok=True)
+    open(rp, "wb").write(b"x")
+    db.x("UPDATE slots SET status='ok', file_id=555 WHERE slot_id=11")
+    rid = db.x("INSERT INTO replaced (ts, app, item_id, slot_id, path, recycle_path, release, status) "
+               "VALUES (?, 'sonarr', 1, 11, ?, ?, 'old', 'kept')", (time.time(), os.path.join(keepdir, "a.mkv"), rp))
+    engine._settle_originals("sonarr", 1)
+    check(not os.path.exists(rp) and db.q1("SELECT status FROM replaced WHERE id=?", (rid,))["status"] == "deleted",
+          "kept original deleted once the replacement has the language")
+    rp2 = os.path.join(keepdir, ".dubbarr-recycle", "2-restore.mkv")
+    os.makedirs(os.path.dirname(rp2), exist_ok=True)
+    back = os.path.join(keepdir, "restored.mkv")
+    open(rp2, "wb").write(b"orig")
+    rid2 = db.x("INSERT INTO replaced (ts, app, item_id, slot_id, path, recycle_path, release, status) "
+                "VALUES (?, 'sonarr', 1, 12, ?, ?, 'Old.Release', 'kept')", (time.time(), back, rp2))
+    engine_mod.RESTORE_WAIT = 0
+    mock_arr.calls.clear()
+    engine.job_restore_original(rid2)
+    check(os.path.isfile(back) and db.q1("SELECT status FROM replaced WHERE id=?", (rid2,))["status"] == "restored"
+          and any(x[0] == "command" and x[1]["name"] == "RescanSeries" for x in mock_arr.calls),
+          "Restore original puts the file back and has Sonarr rescan")
+    check(slot(12)["status"] == "gave_up", "restored episode is left alone")
+    check("Replaced files" in c.get("/settings").text, "settings show the replaced-files section")
 
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",

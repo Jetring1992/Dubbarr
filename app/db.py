@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS groups (
 CREATE TABLE IF NOT EXISTS strips (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
   path TEXT, recycle_path TEXT, removed TEXT, saved_bytes INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS replaced (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
+  path TEXT, recycle_path TEXT, release TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS probes (
   app TEXT, file_id INTEGER, audio TEXT, detail TEXT, ts REAL, PRIMARY KEY (app, file_id));
 CREATE TABLE IF NOT EXISTS filters (

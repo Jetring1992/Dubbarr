@@ -204,6 +204,18 @@ def swap(path, tmp):
     return dest
 
 
+def recycle(path):
+    """Move a file into the .dubbarr-recycle folder next to it (a rename on the same disk). Returns the new path."""
+    d, name = os.path.split(path)
+    if not os.access(d, os.W_OK):
+        raise StripError("media is mounted read-only")
+    rdir = os.path.join(d, RECYCLE)
+    os.makedirs(rdir, exist_ok=True)
+    dest = os.path.join(rdir, f"{int(time.time())}-{name}")
+    os.replace(path, dest)
+    return dest
+
+
 def restore(path, recycle_path):
     if not os.path.isfile(recycle_path):
         raise StripError("the original is no longer in the recycle folder")

@@ -40,6 +40,8 @@ DEFAULTS = {
     "strip_skip_hardlinks": True,      # don't rewrite files still hardlinked to a seeding torrent
     "set_default_track": True,         # make the primary-language audio the default track
     "recycle_days": 7,
+    "replace_keep_originals": True,   # move a file being replaced into .dubbarr-recycle instead of deleting it
+    "replace_keep_days": 14,          # originals of replacements that never resolve are deleted after this
     "skip_specials": True,             # season 0 starts unmonitored (often Japanese-only extras)
     "language_keywords": "",           # lines of  spa=regex  to override release-name words
     # notifications (Apprise URLs, one per line)

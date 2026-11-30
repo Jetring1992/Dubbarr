@@ -111,6 +111,7 @@
           {% if s.status == 'review' %}<button class="btn sm" data-act="accept" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Mark OK</button>{% endif %}
           {% if s.status == 'waiting' %}<button class="btn sm" data-act="stop" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Stop waiting</button>{% endif %}
           {% if s.status == 'ok' and s.strip_state != 'done' %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Strip</button>{% endif %}
+          {% if kept.get(s.slot_id) %}<button class="btn sm" data-post="/api/replaced/{{ kept[s.slot_id].id }}/restore" data-confirm="Undo the replacement? Cancels any download in progress, removes the new file and puts back “{{ kept[s.slot_id].release }}”. Dubbarr then leaves this episode alone until you click Try again." data-done="Restoring the original" title="Kept in .dubbarr-recycle until the replacement checks out">Restore original</button>{% endif %}
           {% if strips.get(s.slot_id) %}<button class="btn sm" data-post="/api/strips/{{ strips[s.slot_id].id }}/restore" data-confirm="Put the original file back?" data-done="Restoring original">Restore original</button>{% endif %}
           {% if s.status in ('gave_up','replacing') or s.attempts %}<button class="btn sm" data-act="reset" data-app="{{ app_name }}" data-id="{{ s.slot_id }}">Reset</button>{% endif %}
         </td>

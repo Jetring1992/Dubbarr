@@ -73,6 +73,9 @@ def _rejection_ok(text):
     return any(p in t for p in ACCEPTABLE_REJECTIONS)
 
 
+RESTORE_WAIT = 12  # x 5 s
+
+
 def _in_flight(app, item_id):
     """A manual search is replacing a file here: keep checking this item even if it isn't monitored."""
     return bool(db.q1("SELECT 1 FROM slots WHERE app=? AND item_id=? AND status='replacing'", (app, item_id)))
@@ -164,7 +167,7 @@ class Engine:
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
-    URGENT = ("try", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
+    URGENT = ("try", "restore_original", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
 
     def enqueue(self, *job):
         with self.pending_lock:
@@ -465,6 +468,7 @@ class Engine:
                 db.x("DELETE FROM slots WHERE app=? AND slot_id=?", (app, s["slot_id"]))
 
         self._refresh_item(app, item_id)
+        self._settle_originals(app, item_id)
 
         if flags["auto_replace"] and item["monitored"]:
             for s in db.q("SELECT slot_id FROM slots WHERE app=? AND item_id=? AND status='missing'", (app, item_id)):
@@ -873,8 +877,12 @@ class Engine:
                 return {e["episodeFileId"] for e in c.episodes(slot["item_id"])
                         if e.get("id") in ids and e.get("episodeFileId")}
             return {f["id"] for f in c.files(slot["item_id"])}
+        kept = []  # (replaced row id, original path, recycle path)
         try:
-            for fid in current_files():
+            doomed = current_files()
+            if doomed:
+                kept = self._keep_originals(app, c, slot, group, doomed, name)
+            for fid in doomed:
                 try:
                     c.delete_file(fid)
                 except arr.ArrError as e:
@@ -886,6 +894,12 @@ class Engine:
         else:
             err = ""
         if left:
+            for rid, orig, rpath in kept:  # nothing will be grabbed: put the originals straight back
+                try:
+                    strip.restore(orig, rpath)
+                    db.x("DELETE FROM replaced WHERE id=?", (rid,))
+                except (OSError, strip.StripError) as e:
+                    log.warning("couldn't put %s back: %s", orig, e)
             msg = err or "Sonarr/Radarr still lists the old file after deleting it"
             for s in group:
                 self._set(s, detail=f"Couldn't remove the old file, so nothing was grabbed: {msg}")
@@ -913,6 +927,118 @@ class Engine:
                app, slot["item_id"], slot_id)
         if was_waiting:
             notify.send("dub_found", f"{ln} dub found for {name}", f"Grabbed {best['title']}")
+
+    def _keep_originals(self, app, c, slot, group, file_ids, name):
+        """Before Sonarr/Radarr delete the files being replaced, move them into .dubbarr-recycle so a bad replacement
+        can be undone. Only the first original of an episode is kept: a failed replacement isn't worth keeping.
+        Read-only media (or the setting off) means plain deletion, as before."""
+        if not settings.get("replace_keep_originals"):
+            return []
+        out = []
+        try:
+            files = {f["id"]: f for f in c.files(slot["item_id"])}
+            eps = c.episodes(slot["item_id"]) if app == "sonarr" else []
+        except arr.ArrError:
+            return []
+        for fid in file_ids:
+            f = files.get(fid)
+            if not f or not f.get("path"):
+                continue
+            owner = slot
+            if app == "sonarr":
+                f_eps = {e["id"] for e in eps if e.get("episodeFileId") == fid}
+                owner = next((s for s in group if set(db.jload(s["episode_ids"], []) or []) & f_eps), slot)
+            if db.q1("SELECT 1 FROM replaced WHERE app=? AND slot_id=? AND status='kept'", (app, owner["slot_id"])):
+                continue  # the real original is already kept
+            local = settings.map_path(f["path"])
+            try:
+                if not os.path.isfile(local):
+                    raise strip.StripError("file isn't reachable inside the container")
+                rpath = strip.recycle(local)
+            except (OSError, strip.StripError) as e:
+                db.log("warn", f"{name}: original not kept", f"Couldn't move it to .dubbarr-recycle ({e}); "
+                       "Sonarr/Radarr deletes it as usual. Mount media read/write to keep originals.",
+                       app, owner["item_id"], owner["slot_id"])
+                continue
+            rid = db.x("INSERT INTO replaced (ts, app, item_id, slot_id, path, recycle_path, release, status) "
+                       "VALUES (?,?,?,?,?,?,?, 'kept')", (now(), app, owner["item_id"], owner["slot_id"], local, rpath,
+                                                         f.get("sceneName") or os.path.basename(local)))
+            out.append((rid, local, rpath))
+        return out
+
+    def _settle_originals(self, app, item_id):
+        """A replacement arrived and has the language: the kept original isn't needed any more."""
+        for r in db.q("SELECT r.*, s.status AS slot_status, s.file_id FROM replaced r JOIN slots s "
+                      "ON s.app=r.app AND s.slot_id=r.slot_id WHERE r.app=? AND r.item_id=? AND r.status='kept'",
+                      (app, item_id)):
+            if r["slot_status"] == "ok" and r["file_id"]:
+                try:
+                    if os.path.isfile(r["recycle_path"]):
+                        os.remove(r["recycle_path"])
+                    d = os.path.dirname(r["recycle_path"])
+                    if os.path.isdir(d) and not os.listdir(d):
+                        os.rmdir(d)
+                except OSError as e:
+                    log.warning("couldn't delete kept original %s: %s", r["recycle_path"], e)
+                    continue
+                db.x("UPDATE replaced SET status='deleted' WHERE id=?", (r["id"],))
+
+    def job_restore_original(self, rid):
+        """Undo a replacement: cancel its download, remove the new file, put the original back, have Sonarr/Radarr
+        pick it up again. Dubbarr then leaves that episode alone until you click Try again."""
+        r = db.q1("SELECT * FROM replaced WHERE id=?", (rid,))
+        if not r or r["status"] != "kept":
+            return
+        app, slot = r["app"], db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (r["app"], r["slot_id"]))
+        name = f"{item_title(app, r['item_id'])} {slot['label'] if slot and app == 'sonarr' else ''}".strip()
+        c = arr.client(app)
+        ids = set(db.jload(slot["episode_ids"], []) or []) if slot else set()
+        try:
+            for q in c.queue():
+                if (app == "sonarr" and q.get("episodeId") in ids) or (app == "radarr" and q.get("movieId") == r["item_id"]):
+                    c.remove_from_queue(q["id"], blocklist=False)
+            if app == "sonarr":
+                fids = {e["episodeFileId"] for e in c.episodes(r["item_id"]) if e.get("id") in ids and e.get("episodeFileId")}
+            else:
+                fids = {f["id"] for f in c.files(r["item_id"])}
+            for fid in fids:
+                c.delete_file(fid)
+        except arr.ArrError as e:
+            db.log("error", f"{name}: restore failed", f"Sonarr/Radarr: {e}", app, r["item_id"], r["slot_id"])
+            return
+        try:
+            if os.path.exists(r["path"]):
+                raise strip.StripError("another file is already at the original's place")
+            strip.restore(r["path"], r["recycle_path"])
+        except (OSError, strip.StripError) as e:
+            db.log("error", f"{name}: restore failed", str(e), app, r["item_id"], r["slot_id"])
+            return
+        db.x("UPDATE replaced SET status='restored' WHERE id=?", (rid,))
+        if slot and slot["grabbed"]:
+            db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
+                 (app, slot["slot_id"], slot["grabbed"], now()))
+        try:
+            c.command("RescanSeries", seriesId=r["item_id"]) if app == "sonarr" else \
+                c.command("RescanMovie", movieId=r["item_id"])
+        except arr.ArrError as e:
+            log.warning("rescan after restore: %s", e)
+        if slot:
+            self._set(slot, status="gave_up", replacing_since=None, grabbed=None,
+                      detail="Original restored. Dubbarr leaves it alone until you click Try again or Reset.")
+        db.log("ok", f"{name}: original restored", f"Put back “{r['release']}” and asked Sonarr/Radarr to rescan.",
+               app, r["item_id"], r["slot_id"])
+        for _ in range(RESTORE_WAIT):  # let Sonarr/Radarr finish the rescan, then show it
+            time.sleep(5)
+            try:
+                if any(settings.map_path(f.get("path") or "") == r["path"] for f in c.files(r["item_id"])):
+                    break
+            except arr.ArrError:
+                break
+        self.job_scan_item(app, r["item_id"], True, quiet=True)
+        slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, r["slot_id"]))
+        if slot and slot["status"] in ("missing", "waiting"):
+            self._set(slot, status="gave_up", detail="Original restored. Dubbarr leaves it alone until you click "
+                                                     "Try again or Reset.")
 
     STUCK_STATES = ("importBlocked", "importFailed", "failedPending", "failed")
 
@@ -1201,6 +1327,14 @@ class Engine:
         self.enqueue("scan_item", r["app"], r["item_id"], True)
 
     def job_recycle_cleanup(self):
+        keep = int(settings.get("replace_keep_days") or 14)
+        for r in db.q("SELECT * FROM replaced WHERE status='kept' AND ts<?", (now() - keep * DAY,)):
+            try:
+                if os.path.isfile(r["recycle_path"]):
+                    os.remove(r["recycle_path"])
+                db.x("UPDATE replaced SET status='expired' WHERE id=?", (r["id"],))
+            except OSError as e:
+                log.warning("couldn't delete old original %s: %s", r["recycle_path"], e)
         days = int(settings.get("recycle_days") or 7)
         rows = db.q("SELECT * FROM strips WHERE status='done' AND ts<?", (now() - days * DAY,))
         strip.cleanup_recycle([r["recycle_path"] for r in rows], days)

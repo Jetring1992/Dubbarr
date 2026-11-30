@@ -54,6 +54,16 @@
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
+    <h2>Replaced files</h2>
+    <p class="sub" style="margin:0">{% if media_writable %}Media is mounted read/write.{% else %}<span style="color:#f5b06a">Media looks read-only (or isn't mounted), so originals can't be kept: Sonarr/Radarr delete them as usual. Mount media read/write to use this.</span>{% endif %}</p>
+    <label class="row"><span class="toggle"><input type="checkbox" name="replace_keep_originals" {{ 'checked' if s.replace_keep_originals }}><span></span></span>
+      <span class="t"><span>Keep the original until the replacement checks out</span><small>The file being replaced is moved into a hidden .dubbarr-recycle folder next to it (no copying, same disk) with a Restore original button. It's deleted for good once the new file arrives with the right language.</small></span></label>
+    <div class="grid2" style="margin-top:8px">
+      <label class="field">Delete originals of replacements that never check out after (days)<input class="input" type="number" name="replace_keep_days" value="{{ s.replace_keep_days }}" min="1"></label>
+    </div>
+  </section>
+
+  <section class="card pad" style="display:flex;flex-direction:column;gap:6px">
     <h2>Behaviour</h2>
     <label class="row"><span class="toggle"><input type="checkbox" name="dry_run" {{ 'checked' if s.dry_run }}><span></span></span>
       <span class="t"><span>Dry run</span><small>Only log what would happen. Turn off when the Activity log looks right.</small></span></label>
