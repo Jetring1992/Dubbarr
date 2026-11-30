@@ -177,6 +177,16 @@ with TestClient(app, base_url="http://localhost") as c:
     engine.job_check_queue()
     check(any(x[0] == "dequeue" and x[1] == 78 for x in mock_arr.calls) and slot(12)["status"] == "missing",
           "download tied to the wrong episode is removed immediately and retried")
+    # download client renamed it a little and Sonarr tied it elsewhere: still recognised by S01E02 in the name
+    db.x("UPDATE slots SET status='replacing', grabbed='Dan Da Dan S01E02 1080p DUAL GroupZ' WHERE slot_id=12")
+    mock_arr.QUEUE.append({"id": 79, "seriesId": 1, "episodeId": 998, "title": "[GroupZ] Dan.Da.Dan.S01E02.1080p.DUAL.mkv",
+                           "status": "completed", "trackedDownloadStatus": "warning", "trackedDownloadState": "importPending",
+                           "statusMessages": []})
+    engine._stuck = {}
+    mock_arr.calls.clear()
+    engine.job_check_queue()
+    check(any(x[0] == "dequeue" and x[1] == 79 for x in mock_arr.calls), "renamed download in the wrong episode is still caught")
+    check(engine.URGENT and "try" in engine.URGENT, "replacements jump ahead of scans")
     # put it back as if the next release was grabbed, so the rest of the test continues
     db.x("UPDATE slots SET status='replacing', grabbed='Dan.Da.Dan.S01E02.1080p.ENG.Dub-GroupE' WHERE slot_id=12")
 

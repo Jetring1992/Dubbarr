@@ -73,6 +73,10 @@ def _rejection_ok(text):
     return any(p in t for p in ACCEPTABLE_REJECTIONS)
 
 
+def _norm(t):
+    return re.sub(r"[^a-z0-9]", "", (t or "").lower())
+
+
 def _ep_label(eps):
     eps = sorted(eps, key=lambda e: (e.get("seasonNumber", 0), e.get("episodeNumber", 0)))
     if not eps:
@@ -138,6 +142,7 @@ def item_title(app, item_id):
 class Engine:
     def __init__(self):
         self.jobs = queue.Queue()
+        self.urgent = queue.Queue()
         self.pending = set()
         self.pending_lock = threading.Lock()
         self.actions = collections.deque()
@@ -154,20 +159,34 @@ class Engine:
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
+    URGENT = ("try", "check_queue", "reset", "accept", "stop_waiting", "restore")
+
     def enqueue(self, *job):
         with self.pending_lock:
             if job in self.pending:
                 return False
             self.pending.add(job)
-        self.jobs.put(job)
+        # Replacements and queue checks jump ahead of long scans so a stuck download isn't left waiting for hours.
+        (self.urgent if job[0] in self.URGENT else self.jobs).put(job)
         return True
 
+    def _next_job(self):
+        while True:
+            try:
+                return self.urgent.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                return self.jobs.get(timeout=1)
+            except queue.Empty:
+                continue
+
     def queue_size(self):
-        return self.jobs.qsize()
+        return self.jobs.qsize() + self.urgent.qsize()
 
     def _worker(self):
         while True:
-            job = self.jobs.get()
+            job = self._next_job()
             with self.pending_lock:
                 self.pending.discard(job)
             self.current = job
@@ -605,9 +624,9 @@ class Engine:
         rx = languages.release_rx(wanted)
         explicit = languages.release_rx(wanted, include_multi=False)
         ids = [s["slot_id"] for s in group_slots]
-        blocked = {r["release"] for r in db.q(
+        blocked = {_norm(r["release"]) for r in db.q(
             f"SELECT release FROM local_blocklist WHERE app=? AND slot_id IN ({','.join('?' * len(ids))})", (app, *ids))}
-        blocked |= {s["release"] for s in group_slots if s["release"]}
+        blocked |= {_norm(s["release"]) for s in group_slots if s["release"]}
         if app == "sonarr" and len(group_slots) > 1 and slot["season"] is not None:
             releases = c.releases(seriesId=slot["item_id"], seasonNumber=slot["season"])
         elif app == "sonarr":
@@ -647,7 +666,7 @@ class Engine:
                     why["skipped"].append(f"{title} — Sonarr matched it to {s_}x{e_:02d}" if isinstance(e_, int) else
                                           f"{title} — Sonarr matched it to a different episode")
                     continue
-            if title in blocked:
+            if _norm(title) in blocked:
                 why["blocked"] += 1
                 continue
             if not rx.search(title):
@@ -886,14 +905,19 @@ class Engine:
                     continue
                 log.info("queue: %s is stuck (%s/%s)", r.get("title"), state, status)
                 for s in slots:
+                    same_title = bool(s["grabbed"] and r.get("title")) and _norm(r.get("title")) == _norm(s["grabbed"])
                     if app == "sonarr":
-                        mine = r.get("episodeId") in (db.jload(s["episode_ids"], []) or []) or (
-                            s["grabbed"] and r.get("title") == s["grabbed"] and r.get("seriesId") == s["item_id"])
+                        # The download client's name can differ a little from the indexer's, so also accept a
+                        # download in this series whose name carries this episode's number (S02E07).
+                        names_ep = r.get("seriesId") == s["item_id"] and s["label"] and \
+                            s["label"].split("-")[0].lower() in (r.get("title") or "").lower()
+                        mine = r.get("episodeId") in (db.jload(s["episode_ids"], []) or []) or \
+                            (r.get("seriesId") == s["item_id"] and same_title) or names_ep
                     else:
                         mine = r.get("movieId") == s["item_id"]
                     if not mine:
                         continue
-                    if s["grabbed"] and r.get("title") and r.get("title") != s["grabbed"]:
+                    if s["grabbed"] and r.get("title") and not same_title and not (app == "sonarr" and names_ep):
                         continue  # some other download for this episode: not ours to touch
                     wrong_ep = app == "sonarr" and r.get("episodeId") and \
                         r.get("episodeId") not in (db.jload(s["episode_ids"], []) or [])
@@ -915,9 +939,9 @@ class Engine:
                                str(e), app, s["item_id"], s["slot_id"])
                         continue
                     self._stuck.pop((app, r.get("id")), None)
-                    if s["grabbed"]:
+                    for rel in {s["grabbed"], r.get("title")} - {None, ""}:
                         db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
-                             (app, s["slot_id"], s["grabbed"], now()))
+                             (app, s["slot_id"], rel, now()))
                     name = f"{item_title(app, s['item_id'])} {s['label'] if app == 'sonarr' else ''}".strip()
                     db.log("missing", f"{name}: download couldn't be imported",
                            f"{r.get('title')}: {reason}. Removed it" + (", blocklisted it (broken download)" if broken else
