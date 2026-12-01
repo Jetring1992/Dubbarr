@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.10.0"
+__version__ = "1.10.1"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -634,6 +634,24 @@ async def api_force_search(request: Request):
     if a == "sonarr" and not eps:
         return JSONResponse({"error": "which episode?"}, 400)
     engine.enqueue("force_search", a, iid, tuple(eps))
+    return {"ok": True}
+
+
+@app.post("/api/items/whisper")
+async def api_whisper_check(request: Request):
+    """"Check with Whisper": listen to every audio track of one episode/movie, or of a show's unconfirmed files."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid = int(data.get("item_id"))
+        eps = [int(x) for x in (data.get("episode_ids") or []) if str(x).strip()]
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad request"}, 400)
+    if not a or not db.q1("SELECT 1 FROM items WHERE app=? AND item_id=?", (a, iid)):
+        return JSONResponse({"error": "unknown item"}, 404)
+    if not settings.get("whisper_enabled"):
+        return JSONResponse({"error": "Whisper is turned off (Settings → Detection)"}, 400)
+    engine.enqueue("whisper_check", a, iid, tuple(eps))
     return {"ok": True}
 
 

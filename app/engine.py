@@ -81,6 +81,14 @@ def _in_flight(app, item_id):
     return bool(db.q1("SELECT 1 FROM slots WHERE app=? AND item_id=? AND status='replacing'", (app, item_id)))
 
 
+def _suspicious(item, f, flags):
+    """Worth listening to before believing the tags: the name says the language (e.g. "[English Dub]"), or the
+    show's original language is the one we want (a Fairy OddParents track tagged Portuguese is probably English)."""
+    orig = languages.canonical((db.jload(item.get("meta"), {}) or {}).get("original_language") or "")
+    return bool(languages.release_rx(flags["languages"], include_multi=False).search(
+        f.get("sceneName") or f.get("relativePath") or "") or orig in flags["languages"])
+
+
 def _norm(t):
     return re.sub(r"[^a-z0-9]", "", (t or "").lower())
 
@@ -167,7 +175,7 @@ class Engine:
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
-    URGENT = ("try", "restore_original", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
+    URGENT = ("try", "whisper_check", "restore_original", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
 
     def enqueue(self, *job):
         with self.pending_lock:
@@ -288,8 +296,22 @@ class Engine:
             a, _ = _file_langs(f)
             if flags["primary"] in a:
                 continue
+            prev = db.q1("SELECT detail FROM probes WHERE app=? AND file_id=?", (app, f["id"]))
+            if prev and (prev["detail"] or "").startswith("Whisper heard"):
+                continue  # the user already had Whisper listen to this file
             res = lang.evaluate((f.get("mediaInfo") or {}).get("audioLanguages") or "", f.get("path"),
                                 use_whisper=flags["whisper"], wanted=flags["languages"])
+            if res["status"] == "missing" and _suspicious(item, f, flags):
+                # tagged as another language, but the name or the show's original language says otherwise: listen
+                hit = lang.verify_mislabeled(f.get("path"), flags["languages"])
+                if hit:
+                    code, conf, idx, tagged = hit
+                    for t in res["tracks"]:
+                        if t.get("index") == idx:
+                            t["code"] = code
+                    res["status"] = "ok"
+                    res["detail"] = (f"Track tagged {languages.name(tagged) if tagged else 'untagged'} is actually "
+                                     f"{languages.name(code)} (Whisper {conf:.0%})")
             if any("index" in t for t in res["tracks"]):
                 db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
                      (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
@@ -298,6 +320,77 @@ class Engine:
         self._store_langs(app, item_id, files)
         db.log("info", f"Checked files of {item['title']}",
                f"Read {checked} file(s) Sonarr listed without {flags['lang_name']}: {found} actually have it.", app, item_id)
+
+    def job_whisper_check(self, app, item_id, ep_ids=()):
+        """"Check with Whisper": listen to every audio track of one episode (or the movie), or of every file in the
+        show that isn't confirmed to have the language. Tags are ignored; what Whisper hears wins.
+        Read-only on disk. Updates what Dubbarr shows (and a monitored episode's status)."""
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        if not item:
+            return
+        flags = filters.item_flags(item)
+        c = arr.client(app)
+        files = c.files(item_id)
+        name = item["title"]
+        if app == "sonarr":
+            eps = c.episodes(item_id)
+            by_file = {}
+            for e in eps:
+                if e.get("episodeFileId"):
+                    by_file.setdefault(e["episodeFileId"], []).append(e)
+        want = set(ep_ids or [])
+        targets = []
+        for f in files:
+            feps = by_file.get(f["id"], []) if app == "sonarr" else []
+            if want:
+                if app == "radarr" or {e["id"] for e in feps} & want:
+                    targets.append((f, feps))
+                continue
+            slot = db.q1("SELECT status FROM slots WHERE app=? AND file_id=?", (app, f["id"]))
+            if slot:
+                if slot["status"] in ("missing", "review", "waiting", "gave_up"):
+                    targets.append((f, feps))
+            elif flags["primary"] not in _file_langs(f, app)[0] and episode_monitored(item, f.get("seasonNumber")):
+                targets.append((f, feps))
+        if not targets:
+            db.log("info", f"{name}: nothing to listen to", "No files without a confirmed "
+                   f"{flags['lang_name']} track.", app, item_id)
+            return
+        ok = changed = 0
+        for f, feps in targets:
+            label = _ep_label(feps) if app == "sonarr" else "Movie"
+            try:
+                res = lang.listen_all(f.get("path"), flags["languages"])
+            except (lang.WhisperUnavailable, FileNotFoundError) as e:
+                db.log("error", f"{name} {label}: Whisper check failed", str(e), app, item_id)
+                if isinstance(e, lang.WhisperUnavailable):
+                    return
+                continue
+            except Exception as e:  # noqa: BLE001
+                log.exception("whisper check failed")
+                db.log("error", f"{name} {label}: Whisper check failed", f"{e.__class__.__name__}: {e}", app, item_id)
+                continue
+            ok += res["status"] == "ok"
+            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
+                 (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
+            slot = db.q1("SELECT * FROM slots WHERE app=? AND file_id=?", (app, f["id"]))
+            if slot and slot["status"] != "replacing":
+                status = slot["status"]
+                if res["status"] == "ok":
+                    status = "ok"
+                elif slot["status"] == "ok":  # tags said yes, Whisper says no: have a human look
+                    status = "review"
+                elif slot["status"] == "review" and res["status"] == "missing":
+                    status = "missing"
+                changed += status != slot["status"]
+                self._set(slot, status=status, tracks=json.dumps(res["tracks"]), detail=res["detail"])
+            db.log("ok" if res["status"] == "ok" else "info", f"{name} {label}: Whisper check", res["detail"],
+                   app, item_id, slot["slot_id"] if slot else None)
+        self._refresh_item(app, item_id)
+        self._store_langs(app, item_id, files)
+        db.log("info", f"{name}: Whisper check done",
+               f"Listened to {len(targets)} file(s): {ok} have {flags['lang_name']}"
+               + (f", {changed} status change(s)." if changed else "."), app, item_id)
 
     def job_survey(self, app, item_id):
         """Record which audio/subtitle languages an item's files have. Reads Sonarr/Radarr only."""
@@ -499,7 +592,10 @@ class Engine:
             return
         result = lang.evaluate(langs, f.get("path"), use_whisper=flags["whisper"], wanted=flags["languages"])
         ln = flags["lang_name"]
-        if any("index" in t for t in result["tracks"]):  # read from the file itself: remember it
+        heard = db.q1("SELECT audio, detail FROM probes WHERE app=? AND file_id=?", (app, f["id"]))
+        if heard and not (heard["detail"] or "").startswith("Whisper heard"):
+            heard = None
+        if any("index" in t for t in result["tracks"]) and not heard:  # read from the file itself: remember it
             db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
                  (app, f["id"], json.dumps([t.get("code", "") for t in result["tracks"]]), result["detail"], now()))
         status, detail = result["status"], result["detail"]
@@ -511,10 +607,8 @@ class Engine:
         title = item["title"]
 
         # name says English (e.g. "[English Dub]") but the tags don't: listen before calling it missing
-        orig = languages.canonical((db.jload(item.get("meta"), {}) or {}).get("original_language") or "")
-        suspicious = (languages.release_rx(flags["languages"], include_multi=False).search(
-            f.get("sceneName") or f.get("relativePath") or "") or orig in flags["languages"])
-        if status == "missing" and new_file and suspicious:
+        suspicious = _suspicious(item, f, flags)
+        if status == "missing" and (new_file or force) and suspicious:
             # name says English, or the show is originally English: the tag is probably wrong, so listen first
             hit = lang.verify_mislabeled(f.get("path"), flags["languages"])
             if hit:
@@ -526,6 +620,11 @@ class Engine:
                     if t.get("index") == idx:
                         t.update({"label": f"{languages.short(tagged) or 'UND'} → {languages.short(code)}",
                                   "kind": "whisper_want", "code": code})
+
+        # the user had Whisper listen to this exact file: what it heard beats the tags
+        if heard and status != "ok":
+            if set(db.jload(heard["audio"], []) or []) & set(flags["languages"]):
+                status, detail = "ok", heard["detail"]
 
         # a file the user accepted stays accepted until it changes
         if prev and not new_file and prev["status"] == "ok" and (prev["detail"] or "").startswith("Marked OK"):

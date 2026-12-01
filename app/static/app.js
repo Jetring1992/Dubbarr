@@ -323,6 +323,17 @@
       } catch (err) { toast(err.message, true); }
       return;
     }
+    const wb = e.target.closest("[data-whisper]");
+    if (wb) {
+      e.preventDefault();
+      if (!wb.dataset.whisper && !confirm("Listen to " + wb.dataset.label + " with Whisper?\n\nTakes about 10–30 seconds per file. Nothing on disk is changed.")) return;
+      try {
+        await api("/api/items/whisper", { app: wb.dataset.app, item_id: wb.dataset.item,
+                                         episode_ids: wb.dataset.whisper ? wb.dataset.whisper.split(",") : [] });
+        toast("Listening with Whisper: the page updates when it's done");
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
     const is = e.target.closest("[data-isearch]");
     if (is) { e.preventDefault(); interactive(is); return; }
     const fs = e.target.closest("[data-search]");

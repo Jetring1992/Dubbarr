@@ -408,11 +408,27 @@ with TestClient(app, base_url="http://localhost") as c:
     db.x("DELETE FROM slots WHERE slot_id=11")
     engine.job_scan_item("sonarr", 1)
     check(slot(11)["status"] == "missing", "plain name + JPN tag is flagged missing")
+    # "Check with Whisper" button: listens regardless of tags, and the result sticks on later re-checks
+    engine.job_whisper_check("sonarr", 1, (11,))
+    check(slot(11)["status"] == "ok" and slot(11)["detail"].startswith("Whisper heard"),
+          f"Check with Whisper turns a mis-tagged episode green ({slot(11)['status']}: {slot(11)['detail']})")
+    engine.job_scan_item("sonarr", 1, True)
+    check(slot(11)["status"] == "ok", "Whisper's result survives Re-check files")
+    r = c.post("/api/items/whisper", headers=h, json={"app": "sonarr", "item_id": 1, "episode_ids": [11]})
+    check(r.status_code == 200, "Whisper check API")
+    check('data-whisper=' in c.get("/item/sonarr/1").text, "rows have a Whisper button")
+    db.x("DELETE FROM probes WHERE file_id=101")
+    db.x("DELETE FROM slots WHERE slot_id=11")
+    engine.job_scan_item("sonarr", 1)
     # an originally-English show with an odd tag (e.g. "haw") is verified at check time
     db.x("UPDATE items SET meta=json_set(meta, '$.original_language', 'English') WHERE app='sonarr' AND item_id=1")
     db.x("DELETE FROM slots WHERE slot_id=11")
     engine.job_scan_item("sonarr", 1)
     check(slot(11)["status"] == "ok", "English-original show: wrong tag caught by Whisper at check time")
+    # already-scanned file (flagged before) is listened to on Re-check files, not only when new
+    db.x("UPDATE slots SET status='missing', detail='no English' WHERE slot_id=11")
+    engine.job_scan_item("sonarr", 1, True)
+    check(slot(11)["status"] == "ok", "Re-check files listens to an already-flagged file of an English-original show")
     db.x("UPDATE items SET meta=json_set(meta, '$.original_language', 'Japanese') WHERE app='sonarr' AND item_id=1")
     db.x("DELETE FROM slots WHERE slot_id=11")
     engine.job_scan_item("sonarr", 1)

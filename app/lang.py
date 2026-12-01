@@ -193,6 +193,50 @@ def verify_mislabeled(path, wanted):
     return None
 
 
+def listen_all(path, wanted=None):
+    """"Check with Whisper" button: listen to EVERY audio track, whatever its tag says.
+    Returns dict(status, detail, tracks) like evaluate(), or raises WhisperUnavailable / FileNotFoundError."""
+    if not (settings.get("whisper_enabled") and whisper_available()):
+        raise WhisperUnavailable("Whisper is off or not installed (Settings → Detection)")
+    wanted = set(wanted or languages.default_codes())
+    local = settings.map_path(path) if path else None
+    streams = probe(local) if local else None
+    if streams is None:
+        raise FileNotFoundError(f"can't reach the file at {local}. Check the media mount / path mapping.")
+    if not streams:
+        return {"status": "review", "detail": "No audio tracks found in file", "tracks": []}
+    threshold = float(settings.get("whisper_threshold") or 0.7)
+    tracks, heard, unsure = [], [], False
+    for st in streams:
+        tag = languages.canonical(st["lang"])
+        t = {"label": label(st["lang"]), "kind": classify(st["lang"], wanted), "index": st["index"], "code": tag}
+        wl, conf, _ = whisper_detect(local, st["index"])
+        code = languages.whisper_to_code(wl) if wl else ""
+        if code:
+            t["whisper"] = {"lang": code, "conf": round(conf, 2)}
+        if code and conf >= threshold:
+            if code != tag:
+                t["label"] = f"{languages.short(tag) or 'UND'} → {languages.short(code)}"
+            t["code"] = code
+            t["kind"] = ("want" if tag == code else "whisper_want") if code in wanted else \
+                ("other" if tag == code else "whisper_other")
+            heard.append(f"track {len(tracks) + 1}: {languages.name(code)} ({conf:.0%})"
+                         + (f", tagged {languages.name(tag)}" if tag and tag != code else ""))
+        else:
+            unsure = True
+            t["label"] = f"{languages.short(tag) or 'UND'} → ?"
+            heard.append(f"track {len(tracks) + 1}: not sure" + (f" (maybe {languages.name(code)} {conf:.0%})" if code else ""))
+        tracks.append(t)
+    said = "Whisper heard " + "; ".join(heard)
+    if any(t["kind"] in ("want", "whisper_want") for t in tracks):
+        return {"status": "ok", "detail": said, "tracks": tracks}
+    return {"status": "review" if unsure else "missing", "detail": said, "tracks": tracks}
+
+
+class WhisperUnavailable(Exception):
+    pass
+
+
 def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
     """Decide a file's status.
 
