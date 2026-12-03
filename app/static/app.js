@@ -41,12 +41,17 @@
     const path = location.pathname;
     const isItem = path.startsWith("/item/");
     const isList = /^\/(series|movies|queue|activity)/.test(path);
+    const isTasks = path.startsWith("/tasks");
     let wasBusy = mode.dataset.busy === "1", lastAct = null, lastSwap = 0, doneTimer = null, swapping = false;
 
     function paint(st, done) {
       mode.textContent = "";
       if (st.busy) {
-        mode.appendChild(el("span", "g", "Working…" + (st.queued > 1 ? " (" + st.queued + " queued)" : "")));
+        const t = st.task;
+        const what = t ? t.text + (t.total ? " (" + (t.done || 0) + "/" + t.total + ")" : "") : "Working…";
+        const w = el("span", "g topwhat", what + (st.queued > 1 ? " · " + (st.queued - 1) + " queued" : ""));
+        w.title = "See Tasks";
+        mode.appendChild(w);
         mode.appendChild(document.createTextNode(" · "));
       } else if (done) {
         mode.appendChild(el("span", "g", "Complete ✓"));
@@ -96,7 +101,8 @@
       }
       if (st.busy) { clearTimeout(doneTimer); doneTimer = null; }
       // a show page refreshes whenever something new is logged; long lists only when the work is done
-      if ((isItem && (changed || finished) && Date.now() - lastSwap > 4000) || (isList && finished)) swap();
+      if ((isItem && (changed || finished) && Date.now() - lastSwap > 4000) || (isList && finished) ||
+          (isTasks && (st.busy || finished))) swap();
       wasBusy = st.busy; lastAct = st.activity;
       setTimeout(tick, document.hidden ? 20000 : (st.busy ? 3000 : 8000));
     }
@@ -509,9 +515,20 @@
       try { await api("/api/settings", gather()); const r = await api("/api/settings/test-notify"); toast(r.ok ? "Test sent" : "Nothing sent: check the URLs", !r.ok); }
       catch (err) { toast(err.message, true); }
     });
+    $$("[data-copy]", sf).forEach((b) => b.addEventListener("click", async () => {
+      const inp = $(b.dataset.copy, sf);
+      if (!inp) return;
+      let ok = false;
+      try { await navigator.clipboard.writeText(inp.value); ok = true; } catch (e) { /* plain http: no clipboard API */ }
+      if (!ok) {
+        inp.focus(); inp.select(); inp.setSelectionRange(0, inp.value.length);
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      }
+      toast(ok ? "API key copied" : "Select the key and copy it", !ok);
+    }));
     const rk = $("#regen-key");
     if (rk) rk.addEventListener("click", async () => {
-      if (!confirm("Make a new API key? Update the webhook URLs in Sonarr/Radarr afterwards.")) return;
+      if (!confirm("Make a new API key?\n\nUpdate it afterwards in Subarr (Settings → Dubbarr) and in the Sonarr/Radarr webhook URLs.")) return;
       try { await api("/api/settings/regenerate-key"); location.reload(); } catch (err) { toast(err.message, true); }
     });
     const dg = $("#run-diag");

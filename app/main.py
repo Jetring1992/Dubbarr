@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, peer, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -538,10 +538,53 @@ def health():
     return {"status": "ok"}
 
 
+def _task_now():
+    job = engine.current
+    if not job:
+        return None
+    pr = engine.progress or {}
+    return {"text": pr.get("text") or engine.describe(job), "done": pr.get("done"), "total": pr.get("total"),
+            "running_for": int(time.time() - (engine.started or time.time())),
+            "since_update": int(time.time() - pr["at"]) if pr.get("at") else None}
+
+
+@app.get("/api/tasks")
+def api_tasks():
+    """What Dubbarr is doing now and what's waiting, grouped so 200 queued checks read as one line."""
+    waiting = engine.queued()
+    groups = {}
+    for job in waiting:
+        groups.setdefault(job[0], []).append(job)
+    out = []
+    for name, jobs in groups.items():
+        first = [engine.describe(j) for j in jobs[:3]]
+        out.append({"kind": name, "count": len(jobs), "examples": first})
+    out.sort(key=lambda g: -g["count"])
+    return {"now": _task_now(), "queued": len(waiting), "groups": out}
+
+
+@app.post("/api/tasks/stop")
+def api_tasks_stop():
+    return {"ok": engine.stop_current()}
+
+
+@app.post("/api/tasks/clear")
+def api_tasks_clear():
+    n = engine.clear_queue()
+    db.log("info", "Queue cleared", f"Dropped {n} waiting task(s). Scheduled scans and checks come back on their own.")
+    return {"ok": True, "dropped": n}
+
+
+@app.get("/tasks", response_class=HTMLResponse)
+def page_tasks(request: Request):
+    return render(request, "tasks.html", tasks=api_tasks())
+
+
 @app.get("/api/status")
 def api_status():
     last = db.q1("SELECT MAX(id) m FROM activity")
     return {"version": __version__, "busy": engine.current is not None or engine.queue_size() > 0,
+            "task": _task_now(),
             "queued": engine.queue_size() + (1 if engine.current is not None else 0),
             "activity": (last or {}).get("m") or 0, "queue": engine.queue_size(),
             "counts": counts(), "dry_run": settings.get("dry_run"), "next_scan": engine.next_full_scan}

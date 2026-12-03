@@ -516,6 +516,26 @@ with TestClient(app, base_url="http://localhost") as c:
     best, conf, _ = lang._combine([mk(.5, .45), mk(.45, .5), mk(.5, .45)], [])
     check(conf < 0.7, "clips that genuinely disagree stay unsure")
 
+    # ---- Tasks: see what's running, stop it, clear the queue
+    check(engine.describe(("probe_item", "sonarr", 1)).startswith("Check languages: "), "jobs have readable names")
+    engine.current, engine._stop = ("probe_item", "sonarr", 1), True
+    try:
+        engine.step("x", 1, 2)
+        stopped = False
+    except engine_mod.Stopped:
+        stopped = True
+    engine.current, engine._stop, engine.progress = None, False, None
+    check(stopped, "Stop takes effect at the next step of a long job")
+    real_put = engine.jobs.put
+    engine.jobs.put(("probe_item", "sonarr", 1))
+    engine.jobs.put(("probe_item", "sonarr", 2))
+    t = c.get("/api/tasks").json()
+    check(t["queued"] >= 2 and any(g["kind"] == "probe_item" for g in t["groups"]), "Tasks lists waiting work grouped")
+    check("Waiting" in c.get("/tasks").text, "Tasks page renders")
+    r = c.post("/api/tasks/clear", headers=h, json={})
+    check(r.status_code == 200 and engine.queue_size() == 0, "Clear queue empties it")
+    check("task" in c.get("/api/status").json(), "status reports the current task")
+
     # ---- the sister app (Subarr)
     from app import peer as peer_mod
     kh = {"X-Api-Key": settings.get("api_key")}
@@ -582,7 +602,7 @@ with TestClient(app, base_url="http://localhost") as c:
     check(r.status_code == 200 and engine.queue_size() >= 1, "webhook queues a check")
 
     if os.environ.get("DUBBARR_SNAP"):
-        for name, url in (("posters", "/series?view=posters"), ("table", "/series?view=table")):
+        for name, url in (("posters", "/series?view=posters"), ("table", "/series?view=table"), ("settings", "/settings")):
             open(os.path.join(os.environ["DUBBARR_SNAP"], name + ".html"), "w").write(c.get(url).text)
 
 shutil.rmtree(CFG, ignore_errors=True)

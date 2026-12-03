@@ -224,3 +224,15 @@ body.selecting .poster:has(.pcheck:checked) .img{outline:3px solid var(--accent)
 .subchip{display:inline-block;margin-top:5px;font-family:Inter,system-ui,sans-serif;font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
 .subchip.s-ok{color:#5fd3a5;border-color:#1f4a3b}.subchip.s-miss{color:#f2994a;border-color:#4a3320}
 .subchip.s-rep{color:#7ab8f5;border-color:#203a55}.subchip.s-rev{color:#e9c46a;border-color:#4a4120}.subchip.s-gave{color:#eb5757;border-color:#4a2020}
+.keygroup{display:flex;align-items:stretch;margin-top:6px}
+.keygroup .input{flex:1;min-width:0;border-top-right-radius:0;border-bottom-right-radius:0}
+.kbtn{display:inline-flex;align-items:center;justify-content:center;width:42px;border:1px solid var(--line2);border-left:0;background:#22262c;color:#d6dade;cursor:pointer}
+.kbtn:last-child{border-top-right-radius:8px;border-bottom-right-radius:8px}
+.kbtn:hover{background:#2c3139;color:#fff}
+.kbtn.warn{background:#5a2a2a;color:#ffd7d7;border-color:#6a3434}.kbtn.warn:hover{background:#6e3030}
+.kbtn:disabled{opacity:.4;cursor:not-allowed}
+.tnow .ttext{font-size:16px;font-weight:600;margin-bottom:8px}
+.tbar{height:8px;border-radius:6px;background:#2a2f37;overflow:hidden;margin:6px 0}
+.tbar i{display:block;height:100%;background:var(--accent)}
+a.topmode{color:inherit;text-decoration:none}
+.topwhat{display:inline-block;max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}

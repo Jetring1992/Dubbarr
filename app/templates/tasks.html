@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Tasks{% endblock %}
+{% block content %}
+<div class="bar"><h1>Tasks</h1>
+  <div class="right">
+    <button class="btn" type="button" data-post="/api/tasks/stop" data-confirm="Stop the task that's running now? What it already finished is kept." data-done="Stopping…" {{ 'disabled' if not tasks.now }}>Stop current</button>
+    <button class="btn" type="button" data-post="/api/tasks/clear" data-confirm="Drop all {{ tasks.queued }} waiting task(s)? Scheduled scans and checks come back on their own; anything you clicked would need clicking again." data-done="Queue cleared" {{ 'disabled' if not tasks.queued }}>Clear queue</button>
+  </div>
+</div>
+
+<section class="card pad" id="task-now">
+  <h2 style="margin:0 0 8px">Running now</h2>
+  {% if tasks.now %}
+    <div class="tnow">
+      <div class="ttext">{{ tasks.now.text }}</div>
+      {% if tasks.now.total %}
+      {% set pct = (100 * (tasks.now.done or 0) / tasks.now.total)|round|int %}
+      <div class="tbar"><i style="width:{{ pct }}%"></i></div>
+      <div class="sub">{{ tasks.now.done }} of {{ tasks.now.total }} · {{ pct }}%</div>
+      {% endif %}
+      <div class="sub">Running for {{ (tasks.now.running_for // 60) }} min {{ tasks.now.running_for % 60 }} s{% if tasks.now.since_update is not none %} · last step {{ tasks.now.since_update }} s ago{% endif %}</div>
+      {% if tasks.now.since_update and tasks.now.since_update > 600 %}<div class="flash warn" style="margin-top:8px">No progress for {{ tasks.now.since_update // 60 }} minutes. A big file may still be going through Whisper, but if this doesn't move, Stop current or restart the container (the queue isn't kept across restarts).</div>{% endif %}
+    </div>
+  {% else %}
+    <p class="sub" style="margin:0">Nothing running. Dubbarr is idle.</p>
+  {% endif %}
+</section>
+
+<section class="card pad" style="margin-top:16px">
+  <h2 style="margin:0 0 8px">Waiting · {{ tasks.queued }}</h2>
+  {% if tasks.groups %}
+  <div class="tablewrap"><table>
+    <thead><tr><th>Task</th><th style="text-align:right">Count</th><th>Next up</th></tr></thead>
+    <tbody>{% for g in tasks.groups %}
+      <tr><td>{{ {'probe_item':'Check languages','whisper_check':'Whisper checks','scan_item':'Re-check files','survey':'Read languages','try':'Try again','strip':'Strip tracks','force_search':'Searches','force_season':'Season searches','manual_grab':'Interactive grabs','check_queue':'Queue checks','sync_item':'Syncs','full_scan':'Full scan','restore_original':'Restores'}.get(g.kind, g.kind|replace('_',' ')|capitalize) }}</td>
+        <td style="text-align:right">{{ g.count }}</td>
+        <td class="sub">{{ g.examples|join(' · ') }}{% if g.count > 3 %} …{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="sub" style="margin:0">Nothing waiting.</p>{% endif %}
+  <p class="sub" style="margin:10px 0 0">Your clicks (Try again, searches, Whisper checks) jump ahead of long scans. Whisper takes about 10–30 seconds per file, so checking a big library can take hours; it keeps going in the background.</p>
+</section>
+{% endblock %}

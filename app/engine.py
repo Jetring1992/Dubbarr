@@ -76,6 +76,10 @@ def _rejection_ok(text):
 RESTORE_WAIT = 12  # x 5 s
 
 
+class Stopped(Exception):
+    """Raised inside a job when Stop is clicked on the Tasks page."""
+
+
 def _in_flight(app, item_id):
     """A manual search is replacing a file here: keep checking this item even if it isn't monitored."""
     return bool(db.q1("SELECT 1 FROM slots WHERE app=? AND item_id=? AND status='replacing'", (app, item_id)))
@@ -159,6 +163,9 @@ class Engine:
     def __init__(self):
         self.jobs = queue.Queue()
         self.urgent = queue.Queue()
+        self.progress = None      # what the current job is doing right now, for the Tasks page
+        self.started = None
+        self._stop = False
         self.pending = set()
         self.pending_lock = threading.Lock()
         self.actions = collections.deque()
@@ -205,9 +212,13 @@ class Engine:
             job = self._next_job()
             with self.pending_lock:
                 self.pending.discard(job)
-            self.current = job
+            self.current, self.started, self.progress, self._stop = job, now(), None, False
             try:
                 getattr(self, "job_" + job[0])(*job[1:])
+            except Stopped:
+                db.log("info", "Stopped", f"{self.describe(job)} was stopped"
+                       + (f" after {self.progress['done']} of {self.progress['total']}" if self.progress and
+                          self.progress.get("total") else "") + ".")
             except arr.ArrError as e:
                 db.log("error", "Sonarr/Radarr error", str(e))
                 log.warning("%s: %s", job, e)
@@ -215,7 +226,64 @@ class Engine:
                 log.exception("job %s failed", job)
                 db.log("error", "Internal error", f"{job[0]}: {e.__class__.__name__}: {e}")
             finally:
-                self.current = None
+                self.current, self.progress, self.started = None, None, None
+
+    # ---- what's going on (Tasks page) ----
+
+    def step(self, text, done=None, total=None):
+        """Long jobs call this as they go: shows progress, and is where a Stop takes effect."""
+        self.progress = {"text": text, "done": done, "total": total, "at": now()}
+        if self._stop:
+            raise Stopped()
+
+    def stop_current(self):
+        if self.current:
+            self._stop = True
+        return bool(self.current)
+
+    def clear_queue(self):
+        """Drop everything waiting (not the job running now). Scheduled work comes back on its own."""
+        n = 0
+        for qu in (self.jobs, self.urgent):
+            while True:
+                try:
+                    qu.get_nowait()
+                    n += 1
+                except queue.Empty:
+                    break
+        with self.pending_lock:
+            self.pending.clear()
+        return n
+
+    def queued(self):
+        with self.pending_lock:
+            return list(self.urgent.queue) + list(self.jobs.queue)
+
+    def describe(self, job):
+        name, args = job[0], job[1:]
+        def title(i=1):
+            try:
+                return item_title(args[0], args[i]) if len(args) > i else ""
+            except Exception:  # noqa: BLE001
+                return ""
+        def slot_name():
+            try:
+                sl = db.q1("SELECT item_id, label FROM slots WHERE app=? AND slot_id=?", (args[0], args[1]))
+                return f"{item_title(args[0], sl['item_id'])} {sl['label']}" if sl else ""
+            except Exception:  # noqa: BLE001
+                return ""
+        return {
+            "full_scan": lambda: "Full scan", "sync": lambda: f"Syncing {args[0].title()}",
+            "sync_item": lambda: f"Syncing {title()}", "survey_all": lambda: "Reading languages of unmonitored shows",
+            "survey": lambda: f"Reading languages: {title()}", "scan_item": lambda: f"Checking {title()}",
+            "probe_item": lambda: f"Check languages: {title()}", "whisper_check": lambda: f"Whisper check: {title()}",
+            "try": lambda: f"Try again: {slot_name()}", "strip": lambda: f"Stripping tracks: {slot_name()}",
+            "force_search": lambda: f"Search: {title()}", "force_season": lambda: f"Season search: {title()}",
+            "manual_grab": lambda: f"Interactive grab: {title()}", "check_queue": lambda: "Checking Sonarr/Radarr queue",
+            "restore_original": lambda: "Restoring an original", "restore": lambda: "Restoring a stripped file",
+            "waiting_checks": lambda: "Checking for dubs", "digest": lambda: "Sending the digest",
+            "recycle_cleanup": lambda: "Emptying the recycle bins",
+        }.get(name, lambda: name.replace("_", " ").capitalize())().strip(": ")
 
     def _scheduler(self):
         time.sleep(5)
@@ -254,8 +322,10 @@ class Engine:
         for app in arr.configured_apps():
             self.job_sync(app)
             failed = 0
-            for it in db.q("SELECT item_id FROM items WHERE app=? AND (monitored=1 OR item_id IN "
-                           "(SELECT item_id FROM slots WHERE app=? AND status='replacing'))", (app, app)):
+            todo = db.q("SELECT item_id FROM items WHERE app=? AND (monitored=1 OR item_id IN "
+                        "(SELECT item_id FROM slots WHERE app=? AND status='replacing'))", (app, app))
+            for n, it in enumerate(todo):
+                self.step(f"Full scan: {item_title(app, it['item_id'])}", n, len(todo))
                 try:  # one broken show must not stop the rest
                     self.job_scan_item(app, it["item_id"])
                 except arr.ArrError as e:
@@ -272,7 +342,8 @@ class Engine:
         rows = db.q("SELECT item_id FROM items WHERE app='sonarr' AND monitored=0 "
                     "AND (langs_at IS NULL OR langs_at<?)", (now() - 6 * 3600,))
         failed = 0
-        for it in rows:
+        for n, it in enumerate(rows):
+            self.step(f"Reading languages: {item_title('sonarr', it['item_id'])}", n, len(rows))
             try:
                 self.job_survey("sonarr", it["item_id"])
             except arr.ArrError as e:
@@ -290,7 +361,8 @@ class Engine:
         flags = filters.item_flags(item)
         files = arr.client(app).files(item_id)
         checked = found = 0
-        for f in files:
+        for n, f in enumerate(files):
+            self.step(f"Check languages: {item['title']}", n, len(files))
             if not episode_monitored(item, f.get("seasonNumber")):
                 continue
             a, _ = _file_langs(f)
@@ -357,8 +429,9 @@ class Engine:
                    f"{flags['lang_name']} track.", app, item_id)
             return
         ok = changed = heard_n = 0
-        for f, feps in targets:
+        for n, (f, feps) in enumerate(targets):
             label = _ep_label(feps) if app == "sonarr" else "Movie"
+            self.step(f"Whisper check: {name} {label if app == 'sonarr' else ''}".strip(), n, len(targets))
             try:
                 res = lang.listen_all(f.get("path"), flags["languages"])
             except (lang.WhisperUnavailable, FileNotFoundError) as e:
@@ -511,7 +584,9 @@ class Engine:
             for f in files[:1]:
                 current[item_id] = (f, [])
 
-        for slot_id, (f, feps) in list(current.items()):
+        for n, (slot_id, (f, feps)) in enumerate(list(current.items())):
+            if force:  # a full scan shows its own overall progress
+                self.step(f"Checking {item['title']}", n, len(current))
             excluded = app == "sonarr" and not episode_monitored(
                 item, feps[0].get("seasonNumber") if feps else f.get("seasonNumber"), [e["id"] for e in feps])
             self._check_file(app, item, slot_id, f, feps, flags, force, excluded)
@@ -1285,7 +1360,8 @@ class Engine:
         db.log("info", f"{name} {label}: season search",
                f"Searching {len(targets)} episode(s) without the right language or without a file: "
                + ", ".join(s["label"] for s in targets[:12]) + ("…" if len(targets) > 12 else ""), app, item_id)
-        for s in targets:
+        for n, s in enumerate(targets):
+            self.step(f"Season search: {name} {s['label']}", n, len(targets))
             try:
                 self.job_try(app, s["slot_id"], True, True, force=True, verify=True)
             except arr.ArrError as e:

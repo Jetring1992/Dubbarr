@@ -21,13 +21,15 @@
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
     <h2>Subarr (optional)</h2>
-    <p class="sub" style="margin:0">Subarr keeps your subtitles in sync. Connected, each app shows the other's status on episode pages, Subarr uses what Dubbarr's Whisper heard on each audio track, files without a dub get their subtitles looked after first, and the two take turns when both want to rewrite the same video. In Subarr, put this Dubbarr's URL and API key (Security below) under Settings → Dubbarr.</p>
+    <p class="sub" style="margin:0">Subarr keeps your subtitles in sync. Connected, each app shows the other's status on episode pages, Subarr uses what Dubbarr's Whisper heard on each audio track, files without a dub get their subtitles looked after first, and the two take turns when both want to rewrite the same video. In Subarr, put this Dubbarr's URL and the API key below under Settings → Dubbarr.</p>
     <div class="grid2">
-      <label class="field">URL<input class="input" name="subarr_url" value="{{ s.subarr_url }}" placeholder="http://192.168.1.10:PORT" {{ 'disabled' if s.subarr_url_from_env }}></label>
+      <label class="field">URL<input class="input" name="subarr_url" value="{{ s.subarr_url }}" placeholder="http://192.168.1.10:6464" {{ 'disabled' if s.subarr_url_from_env }}></label>
       <label class="field">API key <span>{{ '(set by environment variable)' if s.subarr_api_key_from_env else "(Subarr → Settings → Subarr's API key)" }}</span>
         <input class="input" name="subarr_api_key" type="password" value="{{ s.subarr_api_key }}" placeholder="paste Subarr's API key" {{ 'disabled' if s.subarr_api_key_from_env }}></label>
     </div>
     <div class="bar"><button type="button" class="btn sm" data-test="subarr">Test connection</button></div>
+    <div class="field">Dubbarr's API key <span>(paste into Subarr → Settings → Dubbarr)</span>
+      <div class="keygroup"><input class="input mono" id="api-key-subarr" value="{{ s.api_key }}" readonly aria-label="Dubbarr API key"><button type="button" class="kbtn" data-copy="#api-key-subarr" title="Copy to clipboard" aria-label="Copy API key"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
@@ -109,7 +111,7 @@
       <label class="field">Confidence needed (0.3–0.99)<input class="input" type="number" step="0.05" name="whisper_threshold" value="{{ s.whisper_threshold }}"></label>
       <label class="field">Clips per track<input class="input" type="number" name="whisper_clips" value="{{ s.whisper_clips }}" min="1" max="6"></label>
     </div>
-    <label class="field">Path mappings, one per line: <code style="display:inline">/path/in/sonarr=/path/in/dubbarr</code>. Needed when Sonarr/Radarr see files under a path Dubbarr doesn't have (ffprobe, Whisper, keeping originals); leave empty if the paths match.
+    <label class="field"><span style="display:block">Path mappings, one per line: <code style="display:inline">/path/in/sonarr=/path/in/dubbarr</code>. Needed when Sonarr/Radarr see files under a path Dubbarr doesn't have (ffprobe, Whisper, keeping originals); leave empty if the paths match.</span>
       <textarea class="input" name="path_mappings" placeholder="/data/media=/media">{{ s.path_mappings }}</textarea></label>
     <details><summary>Advanced: release-name words per language</summary>
       <p class="sub">Dubbarr looks for these words in release names when searching for a replacement (plus “Dual Audio” and “Multi” for every language, ranked lower). Override one per line as <code>code=regex</code>, e.g. <code>spa=spa|latino|castellano</code>. Codes: {% for c, n in lang_choices() %}{{ c }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</p>
@@ -136,7 +138,7 @@
       <label class="field">Plex URL<input class="input" name="plex_url" value="{{ s.plex_url }}" placeholder="http://192.168.1.10:32400" {{ 'disabled' if s.plex_url_from_env }}></label>
       <label class="field">Plex token<input class="input" type="password" name="plex_token" value="{{ s.plex_token }}" {{ 'disabled' if s.plex_token_from_env }}></label>
     </div>
-    <label class="field">Plex path mappings: one per line, <code style="display:inline">/path/in/sonarr=/path/in/plex</code>. Only needed if Plex sees your media under a different path.<textarea class="input" name="plex_path_mappings">{{ s.plex_path_mappings }}</textarea></label>
+    <label class="field"><span style="display:block">Plex path mappings: one per line, <code style="display:inline">/path/in/sonarr=/path/in/plex</code>. Only needed if Plex sees your media under a different path.</span><textarea class="input" name="plex_path_mappings">{{ s.plex_path_mappings }}</textarea></label>
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
@@ -160,9 +162,9 @@
       <label class="field">New password<input class="input" id="cred-pass" name="_p" type="password" autocomplete="new-password" placeholder="at least 8 characters"></label>
     </div>
     <div><button type="button" class="btn sm" id="save-creds">Update login</button></div>
-    <label class="field">API key (for webhooks and scripts){% if s.api_key_from_env %} — set by DUBBARR_API_KEY{% endif %}
-      <input class="input mono" value="{{ s.api_key }}" readonly name="_k"></label>
-    <div><button type="button" class="btn sm" id="regen-key" {{ 'disabled' if s.api_key_from_env }}>Regenerate API key</button></div>
+    <div class="field">API Key{% if s.api_key_from_env %} <span>(set by DUBBARR_API_KEY)</span>{% endif %}
+      <div class="keygroup"><input class="input mono" id="api-key" value="{{ s.api_key }}" readonly name="_k" aria-label="Dubbarr API key"><button type="button" class="kbtn" data-copy="#api-key" title="Copy to clipboard" aria-label="Copy API key"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button><button type="button" class="kbtn warn" id="regen-key" title="Regenerate API key" aria-label="Regenerate API key" {{ 'disabled' if s.api_key_from_env }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg></button></div>
+      <small class="sub">Used by Subarr, the Sonarr/Radarr webhooks and scripts. Regenerating it means updating those too.</small></div>
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
