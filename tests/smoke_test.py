@@ -510,6 +510,11 @@ with TestClient(app, base_url="http://localhost") as c:
     check(_L.canonical("en-US") == "eng" and _L.canonical("English (US)") == "eng" and _L.canonical("pt-BR") == "por",
           "regional language tags are recognised")
     check(_L.canonical("tha") == "tha", "unlisted real language codes are kept")
+    mk = lambda en, ja=0.1: {"en": en, "ja": ja, "es": 0.05, "la": max(0.0, 0.95 - en - ja)}
+    best, conf, _ = lang._combine([mk(.7), mk(.65), mk(.72), mk(.2), mk(.6)], [])
+    check(best == "en" and conf >= 0.9, f"several moderately sure clips add up to a confident answer ({conf:.2f})")
+    best, conf, _ = lang._combine([mk(.5, .45), mk(.45, .5), mk(.5, .45)], [])
+    check(conf < 0.7, "clips that genuinely disagree stay unsure")
 
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",

@@ -158,7 +158,7 @@ def whisper_detect(path, audio_index, clips=None):
     # skip the first ~10% (openings/cold opens) and the end credits
     points = [total * (0.15 + 0.7 * (i + 0.5) / n) for i in range(n)]
     model = _load_model()
-    votes = []
+    votes, dists = [], []
     with tempfile.TemporaryDirectory() as tmp:
         for k, start in enumerate(points):
             wav = os.path.join(tmp, f"clip{k}.wav")
@@ -178,9 +178,29 @@ def whisper_detect(path, audio_index, clips=None):
                     continue
                 _, info = model.transcribe(audio, language=None, beam_size=1, vad_filter=True)
                 votes.append((info.language, float(info.language_probability)))
+                dist = getattr(info, "all_language_probs", None)
+                if dist:
+                    dists.append({str(k): float(v) for k, v in dist})
             except Exception as e:  # noqa: BLE001 - a broken clip shouldn't kill the scan
                 log.warning("whisper clip failed (%s @%.0fs): %s", path, start, e)
+    if len(dists) >= 2 and len(dists) == len(votes):
+        return _combine(dists, votes)
     return _score(votes)
+
+
+def _combine(dists, votes):
+    """Each clip gives a probability for every language. Treat the clips as separate pieces of evidence and multiply
+    them: five clips that each think "probably English (70%)" add up to a confident English, while a music clip that
+    is unsure about everything barely moves the result."""
+    import math
+    langs = set().union(*dists)
+    floor = 1e-3
+    score = {l: sum(math.log(max(d.get(l, 0.0), floor)) for d in dists) for l in langs}
+    top = max(score.values())
+    total = sum(math.exp(v - top) for v in score.values())
+    best = max(score, key=score.get)
+    conf = min(0.99, 1.0 / total)
+    return best, conf, votes
 
 
 def _score(votes):
@@ -267,7 +287,8 @@ def listen_all(path, wanted=None):
         else:
             unsure = True
             t["label"] = f"{languages.short(tag) or 'UND'} → ?"
-            heard.append(f"track {len(tracks) + 1}: not sure" + (f" (maybe {languages.name(code)} {conf:.0%})" if code else ""))
+            heard.append(f"track {len(tracks) + 1}: not sure" + (f" (maybe {languages.name(code)} {int(conf * 100)}%,"
+                                                                    f" needs {int(threshold * 100)}%)" if code else ""))
         tracks.append(t)
     said = "Whisper heard " + "; ".join(heard)
     if any(t["kind"] in ("want", "whisper_want") for t in tracks):
