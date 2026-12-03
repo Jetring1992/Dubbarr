@@ -307,15 +307,15 @@ with TestClient(app, base_url="http://localhost") as c:
     subprocess.run(["ffmpeg", "-v", "error", "-i", src, "-map", "0:v", "-map", "0:a:0", "-map", "0:a:2", "-c", "copy", "-y", jp], check=True)
     settings.set("whisper_enabled", True)
     lang.whisper_available = lambda: True
-    lang.whisper_detect = lambda p, i: ("pt", 0.95, [])  # the untagged track sounds Portuguese
+    lang.whisper_detect = lambda p, i, **k: ("pt", 0.95, [])  # the untagged track sounds Portuguese
     p = strip.plan(src, "eng", ["eng", "jpn"])
     dropped = sorted(r for _, r in p["drop"])
     check(dropped == ["Portuguese audio", "Portuguese subtitles", "untagged audio, Whisper: Portuguese 95%"],
           f"plan drops POR audio, POR subs, untagged-Portuguese ({dropped})")
     check(p["default_audio"] is not None, "plan makes English the default track")
-    lang.whisper_detect = lambda p, i: ("pt", 0.4, [])
+    lang.whisper_detect = lambda p, i, **k: ("pt", 0.4, [])
     check(len(strip.plan(src, "eng", ["eng", "jpn"])["drop"]) == 2, "unsure Whisper keeps the untagged track")
-    lang.whisper_detect = lambda p, i: ("pt", 0.95, [])
+    lang.whisper_detect = lambda p, i, **k: ("pt", 0.95, [])
     # run it through the engine on a slot
     db.x("UPDATE slots SET path=?, status='ok', strip_state=NULL WHERE app='sonarr' AND slot_id=11", (src,))
     settings.set("dry_run", True)
@@ -391,7 +391,7 @@ with TestClient(app, base_url="http://localhost") as c:
              "-metadata:s:a:0", "language=jpn", "-y", "/tmp/dubbarr-probe/dub.mkv"], check=True)
     settings.set("whisper_enabled", True)
     lang.whisper_available = lambda: True
-    lang.whisper_detect = lambda p, i: ("en", 0.93, [])
+    lang.whisper_detect = lambda p, i, **k: ("en", 0.93, [])
     mock_arr.S["files"][101].update({"id": 101, "path": "/tmp/dubbarr-probe/dub.mkv", "mediaInfo": {"audioLanguages": "jpn"},
                                      "sceneName": "Dan.Da.Dan.S01E01.[English Dub].1080p-GroupT"})
     for e in mock_arr.S["episodes"]:
@@ -475,7 +475,41 @@ with TestClient(app, base_url="http://localhost") as c:
           and any(x[0] == "command" and x[1]["name"] == "RescanSeries" for x in mock_arr.calls),
           "Restore original puts the file back and has Sonarr rescan")
     check(slot(12)["status"] == "gave_up", "restored episode is left alone")
+    # automatic restore: replacement didn't work out (e.g. no more releases -> waiting)
+    rp3 = os.path.join(keepdir, ".dubbarr-recycle", "3-auto.mkv")
+    back3 = os.path.join(keepdir, "auto-restored.mkv")
+    open(rp3, "wb").write(b"orig")
+    rid3 = db.x("INSERT INTO replaced (ts, app, item_id, slot_id, path, recycle_path, release, status) "
+                "VALUES (?, 'sonarr', 1, 12, ?, ?, 'Old.Release.2', 'kept')", (time.time(), back3, rp3))
+    queued = []
+    real_enqueue = engine.enqueue
+    engine.enqueue = lambda *j: queued.append(j)
+    engine._set(slot(12), status="waiting", waiting_since=time.time(), next_check=time.time() + 7 * 86400,
+                detail="Waiting for dub")
+    engine.enqueue = real_enqueue
+    check(("restore_original", rid3, True) in queued, "a failed replacement queues an automatic restore")
+    engine.job_restore_original(rid3, True)
+    check(os.path.isfile(back3) and slot(12)["status"] == "waiting" and slot(12)["next_check"],
+          f"auto-restore puts the original back and keeps waiting for the dub ({slot(12)['status']})")
+    settings.set("replace_auto_restore", False)
+    queued.clear()
+    engine.enqueue = lambda *j: queued.append(j)
+    db.x("INSERT INTO replaced (ts, app, item_id, slot_id, path, recycle_path, release, status) "
+         "VALUES (?, 'sonarr', 1, 12, 'x', 'y', 'z', 'kept')", (time.time(),))
+    engine._set(slot(12), status="gave_up")
+    engine.enqueue = real_enqueue
+    check(not queued, "auto-restore can be turned off")
+    db.x("DELETE FROM replaced WHERE path='x'")
+    settings.set("replace_auto_restore", True)
     check("Replaced files" in c.get("/settings").text, "settings show the replaced-files section")
+
+    # "undefined" and other non-language tags count as untagged (so Whisper listens), regional tags are understood
+    from app import languages as _L
+    check(_L.canonical("undefined") == "" and lang.classify("undefined", {"eng"}) == "unknown",
+          "'undefined' tag is treated as untagged")
+    check(_L.canonical("en-US") == "eng" and _L.canonical("English (US)") == "eng" and _L.canonical("pt-BR") == "por",
+          "regional language tags are recognised")
+    check(_L.canonical("tha") == "tha", "unlisted real language codes are kept")
 
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",

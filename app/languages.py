@@ -62,15 +62,26 @@ _ALIAS = {}
 for _code, (_name, _aliases, _w, _rx) in LANGS.items():
     for a in [_code, _name.lower(), _w] + _aliases:
         _ALIAS.setdefault(a.lower(), _code)
-UNKNOWN = {"", "und", "unknown", "undetermined", "zxx", "mis", "?", "mul"}
+UNKNOWN = {"", "und", "unknown", "undetermined", "undefined", "undef", "unknown language", "zxx", "mis", "?", "mul",
+           "none", "n/a", "na", "null", "default", "original", "qaa", "audio", "track", "stereo", "mono"}
 
 
 def canonical(code):
-    """Any reported code/name -> canonical 3-letter code, '' for unknown, or the raw value if unrecognised."""
+    """Any reported code/name -> canonical 3-letter code, or '' when it doesn't name a language.
+    "undefined", "English (US)", "en-US", "eng_us" are all handled; an unlisted real ISO code (e.g. "tha") is kept."""
     c = (code or "").strip().lower()
     if c in UNKNOWN:
         return ""
-    return _ALIAS.get(c, c)
+    if c in _ALIAS:
+        return _ALIAS[c]
+    head = re.split(r"[-_ (/.,]", c, maxsplit=1)[0]  # region/variant suffixes: en-us, eng (us), english_uk
+    if head in UNKNOWN:
+        return ""
+    if head in _ALIAS:
+        return _ALIAS[head]
+    if re.fullmatch(r"[a-z]{3}", c):
+        return c  # a real language code we don't list: still a known language
+    return ""  # not a language we can recognise: treat as untagged so Whisper listens
 
 
 def name(code):

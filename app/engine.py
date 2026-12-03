@@ -356,7 +356,7 @@ class Engine:
             db.log("info", f"{name}: nothing to listen to", "No files without a confirmed "
                    f"{flags['lang_name']} track.", app, item_id)
             return
-        ok = changed = 0
+        ok = changed = heard_n = 0
         for f, feps in targets:
             label = _ep_label(feps) if app == "sonarr" else "Movie"
             try:
@@ -371,6 +371,7 @@ class Engine:
                 db.log("error", f"{name} {label}: Whisper check failed", f"{e.__class__.__name__}: {e}", app, item_id)
                 continue
             ok += res["status"] == "ok"
+            heard_n += 1
             db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
                  (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
             slot = db.q1("SELECT * FROM slots WHERE app=? AND file_id=?", (app, f["id"]))
@@ -388,9 +389,17 @@ class Engine:
                    app, item_id, slot["slot_id"] if slot else None)
         self._refresh_item(app, item_id)
         self._store_langs(app, item_id, files)
+        missed = len(targets) - heard_n
+        if not heard_n:
+            db.log("error", f"{name}: Whisper check couldn't run",
+                   f"Dubbarr can't reach {'this file' if missed == 1 else f'any of the {missed} files'} inside the "
+                   "container, so there was nothing to listen to. Add the media folder Sonarr/Radarr use to Dubbarr "
+                   "(same container path), or a path mapping in Settings.", app, item_id)
+            return
         db.log("info", f"{name}: Whisper check done",
-               f"Listened to {len(targets)} file(s): {ok} have {flags['lang_name']}"
-               + (f", {changed} status change(s)." if changed else "."), app, item_id)
+               f"Listened to {heard_n} file(s): {ok} have {flags['lang_name']}"
+               + (f", {changed} status change(s)" if changed else "")
+               + (f". {missed} file(s) couldn't be reached." if missed else "."), app, item_id)
 
     def job_survey(self, app, item_id):
         """Record which audio/subtitle languages an item's files have. Reads Sonarr/Radarr only."""
@@ -548,6 +557,7 @@ class Engine:
                 timeout = float(settings.get("replace_timeout_hours") or 48) * 3600
                 if now() - (s["replacing_since"] or now()) > timeout:
                     self._set(s, status="missing", detail="Replacement never arrived; ready to try the next release")
+                    self._maybe_auto_restore(s)
                     db.log("warn", f"{item['title']} {s['label']}: replacement didn't arrive",
                            "No new file after the timeout.", app, item_id, s["slot_id"])
             elif s["status"] in ("waiting", "gave_up"):
@@ -648,6 +658,8 @@ class Engine:
                    subs=json.dumps(_file_langs(f)[1]))
         cols = ",".join(row)
         db.x(f"INSERT OR REPLACE INTO slots ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+        if was == "replacing" and status == "ok":
+            plex.refresh(f.get("path"))  # the replacement arrived and has the language: now Plex may look
 
         if new_file and group:
             self._group_stat(group, release, status, flags["languages"])
@@ -687,6 +699,17 @@ class Engine:
         sets = ",".join(f"{k}=?" for k in kw)
         db.x(f"UPDATE slots SET {sets} WHERE app=? AND slot_id=?", (*kw.values(), slot["app"], slot["slot_id"]))
         self._refresh_item(slot["app"], slot["item_id"])
+        if kw.get("status") in ("waiting", "gave_up"):
+            self._maybe_auto_restore(slot)
+
+    def _maybe_auto_restore(self, slot):
+        """A replacement didn't work out (no more releases, out of tries, never arrived) while the original is kept
+        in .dubbarr-recycle: put it back instead of leaving the episode without a file."""
+        if not settings.get("replace_auto_restore"):
+            return
+        kept = db.q1("SELECT id FROM replaced WHERE app=? AND slot_id=? AND status='kept'", (slot["app"], slot["slot_id"]))
+        if kept:
+            self.enqueue("restore_original", kept["id"], True)
 
     def _refresh_item(self, app, item_id):
         slots = db.q("SELECT status, tracks FROM slots WHERE app=? AND item_id=?", (app, item_id))
@@ -1019,7 +1042,6 @@ class Engine:
                      (app, s["slot_id"], s["release"], now()))
             self._set(s, status="replacing", attempts=s["attempts"] + 1, replacing_since=now(), file_id=None,
                       waiting_since=None, next_check=None, detail=f"Grabbed {best['title']}", grabbed=best["title"])
-            plex.refresh(s["path"])
         pack = f" ({len(group)} episodes from one pack)" if len(group) > 1 else ""
         db.log("replacing", f"Replacing {name}{pack}",
                f"Blocklisted “{slot['release']}” and grabbed “{best['title']}”. Attempt {slot['attempts'] + 1} of {max_attempts}.",
@@ -1082,13 +1104,25 @@ class Engine:
                     continue
                 db.x("UPDATE replaced SET status='deleted' WHERE id=?", (r["id"],))
 
-    def job_restore_original(self, rid):
+    def job_restore_original(self, rid, auto=False):
         """Undo a replacement: cancel its download, remove the new file, put the original back, have Sonarr/Radarr
-        pick it up again. Dubbarr then leaves that episode alone until you click Try again."""
+        pick it up again. By hand: Dubbarr then leaves that episode alone until you click Try again.
+        auto (the replacement didn't work out): an episode waiting for its dub keeps waiting, with the original."""
         r = db.q1("SELECT * FROM replaced WHERE id=?", (rid,))
         if not r or r["status"] != "kept":
             return
         app, slot = r["app"], db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (r["app"], r["slot_id"]))
+        if auto and slot and slot["status"] == "replacing":
+            return  # a new attempt started in the meantime
+        if auto and slot and slot["status"] == "waiting":
+            final = dict(status="waiting", waiting_since=slot["waiting_since"], next_check=slot["next_check"],
+                         detail="Original restored while waiting for the dub. Dubbarr keeps checking for it.")
+        elif auto:
+            final = dict(status="gave_up", detail="Replacement didn't work out, so the original was put back. "
+                                                  "Click Try again to search once more.")
+        else:
+            final = dict(status="gave_up", detail="Original restored. Dubbarr leaves it alone until you click "
+                                                  "Try again or Reset.")
         name = f"{item_title(app, r['item_id'])} {slot['label'] if slot and app == 'sonarr' else ''}".strip()
         c = arr.client(app)
         ids = set(db.jload(slot["episode_ids"], []) or []) if slot else set()
@@ -1113,6 +1147,7 @@ class Engine:
             db.log("error", f"{name}: restore failed", str(e), app, r["item_id"], r["slot_id"])
             return
         db.x("UPDATE replaced SET status='restored' WHERE id=?", (rid,))
+        plex.refresh(r["path"])
         if slot and slot["grabbed"]:
             db.x("INSERT INTO local_blocklist (app, slot_id, release, ts) VALUES (?,?,?,?)",
                  (app, slot["slot_id"], slot["grabbed"], now()))
@@ -1122,10 +1157,10 @@ class Engine:
         except arr.ArrError as e:
             log.warning("rescan after restore: %s", e)
         if slot:
-            self._set(slot, status="gave_up", replacing_since=None, grabbed=None,
-                      detail="Original restored. Dubbarr leaves it alone until you click Try again or Reset.")
-        db.log("ok", f"{name}: original restored", f"Put back “{r['release']}” and asked Sonarr/Radarr to rescan.",
-               app, r["item_id"], r["slot_id"])
+            self._set(slot, replacing_since=None, grabbed=None, **final)
+        db.log("ok", f"{name}: original restored" + (" automatically" if auto else ""),
+               f"Put back “{r['release']}” and asked Sonarr/Radarr to rescan." +
+               (" The replacement didn't work out." if auto else ""), app, r["item_id"], r["slot_id"])
         for _ in range(RESTORE_WAIT):  # let Sonarr/Radarr finish the rescan, then show it
             time.sleep(5)
             try:
@@ -1135,9 +1170,8 @@ class Engine:
                 break
         self.job_scan_item(app, r["item_id"], True, quiet=True)
         slot = db.q1("SELECT * FROM slots WHERE app=? AND slot_id=?", (app, r["slot_id"]))
-        if slot and slot["status"] in ("missing", "waiting"):
-            self._set(slot, status="gave_up", detail="Original restored. Dubbarr leaves it alone until you click "
-                                                     "Try again or Reset.")
+        if slot and slot["status"] in ("missing", "waiting", "gave_up"):
+            self._set(slot, **final)
 
     STUCK_STATES = ("importBlocked", "importFailed", "failedPending", "failed")
 

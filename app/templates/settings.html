@@ -58,6 +58,8 @@
     <p class="sub" style="margin:0">{% if media_writable %}Media is mounted read/write.{% else %}<span style="color:#f5b06a">Media looks read-only (or isn't mounted), so originals can't be kept: Sonarr/Radarr delete them as usual. Mount media read/write to use this.</span>{% endif %}</p>
     <label class="row"><span class="toggle"><input type="checkbox" name="replace_keep_originals" {{ 'checked' if s.replace_keep_originals }}><span></span></span>
       <span class="t"><span>Keep the original until the replacement checks out</span><small>The file being replaced is moved into a hidden .dubbarr-recycle folder next to it (no copying, same disk) with a Restore original button. It's deleted for good once the new file arrives with the right language.</small></span></label>
+    <label class="row"><span class="toggle"><input type="checkbox" name="replace_auto_restore" {{ 'checked' if s.replace_auto_restore }}><span></span></span>
+      <span class="t"><span>Restore the original automatically if the replacement doesn't work out</span><small>Out of tries, nothing else to grab, or the download never arrives: the original goes back so the episode is never left without a file. While waiting for a dub, Dubbarr keeps checking with the original in place.</small></span></label>
     <div class="grid2" style="margin-top:8px">
       <label class="field">Delete originals of replacements that never check out after (days)<input class="input" type="number" name="replace_keep_days" value="{{ s.replace_keep_days }}" min="1"></label>
     </div>
@@ -96,7 +98,7 @@
       <label class="field">Confidence needed (0.3–0.99)<input class="input" type="number" step="0.05" name="whisper_threshold" value="{{ s.whisper_threshold }}"></label>
       <label class="field">Clips per track<input class="input" type="number" name="whisper_clips" value="{{ s.whisper_clips }}" min="1" max="6"></label>
     </div>
-    <label class="field">Path mappings, one per line: <code>/path/in/sonarr=/path/in/dubbarr</code>. Needed for ffprobe and Whisper; leave empty if the paths match.
+    <label class="field">Path mappings, one per line: <code style="display:inline">/path/in/sonarr=/path/in/dubbarr</code>. Needed when Sonarr/Radarr see files under a path Dubbarr doesn't have (ffprobe, Whisper, keeping originals); leave empty if the paths match.
       <textarea class="input" name="path_mappings" placeholder="/data/media=/media">{{ s.path_mappings }}</textarea></label>
     <details><summary>Advanced: release-name words per language</summary>
       <p class="sub">Dubbarr looks for these words in release names when searching for a replacement (plus “Dual Audio” and “Multi” for every language, ranked lower). Override one per line as <code>code=regex</code>, e.g. <code>spa=spa|latino|castellano</code>. Codes: {% for c, n in lang_choices() %}{{ c }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}.</p>
@@ -118,12 +120,12 @@
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
     <h2>Plex (optional)</h2>
-    <p class="sub" style="margin:0">After a bad file is removed, Dubbarr asks Plex to refresh that folder so it disappears right away.</p>
+    <p class="sub" style="margin:0">Dubbarr asks Plex to rescan a folder only once a replacement has arrived and checked out (or an original was restored), so Plex picks up the good file right away. For Plex to wait until then, also turn off <b>Scan my library automatically</b> in Plex (Settings → Library) and the Plex connection on Delete/Upgrade in Sonarr/Radarr. Leave this blank if you don't want Dubbarr talking to Plex.</p>
     <div class="grid2">
       <label class="field">Plex URL<input class="input" name="plex_url" value="{{ s.plex_url }}" placeholder="http://192.168.1.10:32400" {{ 'disabled' if s.plex_url_from_env }}></label>
       <label class="field">Plex token<input class="input" type="password" name="plex_token" value="{{ s.plex_token }}" {{ 'disabled' if s.plex_token_from_env }}></label>
     </div>
-    <label class="field">Plex path mappings (<code>/path/in/sonarr=/path/in/plex</code>)<textarea class="input" name="plex_path_mappings">{{ s.plex_path_mappings }}</textarea></label>
+    <label class="field">Plex path mappings: one per line, <code style="display:inline">/path/in/sonarr=/path/in/plex</code>. Only needed if Plex sees your media under a different path.<textarea class="input" name="plex_path_mappings">{{ s.plex_path_mappings }}</textarea></label>
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">

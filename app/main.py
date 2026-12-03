@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.10.1"
+__version__ = "1.11.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -825,7 +825,7 @@ SETTING_TYPES = {
     "whisper_enabled": bool, "verify_before_replace": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
     "path_mappings": str, "language_keywords": str, "primary_language": str, "secondary_languages": list,
     "strip_default": bool, "strip_subtitles": bool, "strip_auto_hours": int, "strip_skip_hardlinks": bool,
-    "set_default_track": bool, "recycle_days": int, "replace_keep_originals": bool, "replace_keep_days": int, "skip_specials": bool,
+    "set_default_track": bool, "recycle_days": int, "replace_keep_originals": bool, "replace_auto_restore": bool, "replace_keep_days": int, "skip_specials": bool,
     "notify_urls": str, "notify_events": list, "digest_enabled": bool,
     "plex_url": str, "plex_token": str, "plex_path_mappings": str,
     "auth_method": str, "auth_required": str,

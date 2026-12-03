@@ -54,7 +54,7 @@ def probe(path):
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a",
-             "-show_entries", "stream=index:stream_tags=language,title",
+             "-show_entries", "stream=index,channels:stream_tags",
              "-of", "json", path],
             capture_output=True, text=True, timeout=60, check=False)
         data = json.loads(out.stdout or "{}")
@@ -63,16 +63,22 @@ def probe(path):
         return None
     streams = []
     for i, s in enumerate(data.get("streams", [])):
-        tags = s.get("tags") or {}
-        lang = tags.get("language") or tags.get("LANGUAGE") or ""
-        title = tags.get("title") or tags.get("TITLE") or ""
+        tags = {str(k).lower(): v for k, v in (s.get("tags") or {}).items()}
+        lang = tags.get("language") or ""
+        if not languages.canonical(lang):
+            # newer MKVs can carry the language only as an IETF/BCP-47 tag ("en", "en-US"), which Plex reads
+            for k, v in tags.items():
+                if "language" in k and languages.canonical(v):
+                    lang = v
+                    break
+        title = tags.get("title") or ""
         # some groups leave language empty but say it in the title ("English 5.1")
         if not languages.canonical(lang) and title:
             for word in title.lower().replace("-", " ").replace("(", " ").split():
                 if languages.canonical(word) in languages.LANGS:
                     lang = word
                     break
-        streams.append({"index": i, "lang": lang, "title": title})
+        streams.append({"index": i, "lang": lang, "title": title, "channels": s.get("channels") or 0})
     return streams
 
 
@@ -126,15 +132,29 @@ def whisper_available():
         return False
 
 
-def whisper_detect(path, audio_index):
+def _channels(path, audio_index):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", f"a:{audio_index}",
+                              "-show_entries", "stream=channels", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=30, check=False)
+        return int((out.stdout or "0").strip().splitlines()[0] or 0)
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return 0
+
+
+def whisper_detect(path, audio_index, clips=None):
     """Listen to a few 30s clips of one audio track.
 
+    Surround tracks are judged on the centre channel, where the dialogue is, instead of a downmix full of music and
+    explosions. Clips Whisper can barely hear speech in (music, action scenes) don't count against the result.
     Returns (lang_code, confidence, votes) or (None, 0, []) if it can't tell.
     """
     total = duration(path)
     if total <= 0:
         return None, 0.0, []
-    n = max(1, int(settings.get("whisper_clips") or 3))
+    n = max(1, int(clips or settings.get("whisper_clips") or 3))
+    surround = _channels(path, audio_index) >= 3
+    mono = ["-af", "pan=mono|c0=FC,highpass=f=120,lowpass=f=6000"] if surround else ["-ac", "1"]
     # skip the first ~10% (openings/cold opens) and the end credits
     points = [total * (0.15 + 0.7 * (i + 0.5) / n) for i in range(n)]
     model = _load_model()
@@ -143,10 +163,16 @@ def whisper_detect(path, audio_index):
         for k, start in enumerate(points):
             wav = os.path.join(tmp, f"clip{k}.wav")
             try:
-                subprocess.run(
-                    ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.1f}", "-t", "30",
-                     "-i", path, "-map", f"0:a:{audio_index}", "-ac", "1", "-ar", "16000", "-y", wav],
-                    timeout=120, check=True, capture_output=True)
+                cmd = ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.1f}", "-t", "30",
+                       "-i", path, "-map", f"0:a:{audio_index}", *mono, "-ar", "16000", "-y", wav]
+                try:
+                    subprocess.run(cmd, timeout=120, check=True, capture_output=True)
+                except subprocess.CalledProcessError:
+                    if mono[0] != "-af":
+                        raise
+                    mono = ["-ac", "1"]  # surround layout without a centre channel: plain downmix
+                    cmd = cmd[:cmd.index("-af")] + mono + cmd[cmd.index("-af") + 2:]
+                    subprocess.run(cmd, timeout=120, check=True, capture_output=True)
                 audio = _load_wav(wav)
                 if audio.size < 16000:  # under a second of audio: nothing to judge
                     continue
@@ -154,14 +180,30 @@ def whisper_detect(path, audio_index):
                 votes.append((info.language, float(info.language_probability)))
             except Exception as e:  # noqa: BLE001 - a broken clip shouldn't kill the scan
                 log.warning("whisper clip failed (%s @%.0fs): %s", path, start, e)
+    return _score(votes)
+
+
+def _score(votes):
+    """Turn per-clip (language, probability) votes into one answer.
+    Unsure clips (< 0.5: music, effects, silence) are set aside when other clips heard speech clearly.
+    The answer is the language with the most probability; confidence is its average over the clips that count,
+    halved if those clips mostly disagree."""
     if not votes:
         return None, 0.0, []
+    clear = [v for v in votes if v[1] >= 0.5] or votes
     tally = {}
-    for lang, p in votes:
+    for lang, p in clear:
         tally.setdefault(lang, []).append(p)
-    best = max(tally, key=lambda k: (len(tally[k]), sum(tally[k])))
-    agree = len(tally[best]) / len(votes)
-    conf = sum(tally[best]) / len(votes)  # disagreeing clips pull confidence down
+    best = max(tally, key=lambda k: (sum(tally[k]), len(tally[k])))
+    agree = len(tally[best]) / len(clear)
+    conf = sum(tally[best]) / len(clear)  # clear clips that heard another language pull confidence down
+    if agree == 1.0 and len(clear) >= 3:
+        # three or more separate parts of the film all heard the same language: that agreement is evidence in
+        # itself, even when each clip alone was only moderately sure (dialogue under music, a weaker model)
+        miss = 1.0
+        for p in tally[best]:
+            miss *= 1.0 - p
+        conf = max(conf, min(0.9, 1.0 - miss))
     return best, conf * (1.0 if agree > 0.5 else 0.5), votes
 
 
@@ -210,7 +252,7 @@ def listen_all(path, wanted=None):
     for st in streams:
         tag = languages.canonical(st["lang"])
         t = {"label": label(st["lang"]), "kind": classify(st["lang"], wanted), "index": st["index"], "code": tag}
-        wl, conf, _ = whisper_detect(local, st["index"])
+        wl, conf, _ = whisper_detect(local, st["index"], clips=max(5, int(settings.get("whisper_clips") or 3)))
         code = languages.whisper_to_code(wl) if wl else ""
         if code:
             t["whisper"] = {"lang": code, "conf": round(conf, 2)}
