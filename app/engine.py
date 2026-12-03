@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import arr, db, filters, lang, languages, notify, plex, settings, strip
+from . import arr, db, filters, lang, languages, notify, peer, plex, settings, strip
 
 log = logging.getLogger("dubbarr.engine")
 
@@ -313,8 +313,8 @@ class Engine:
                     res["detail"] = (f"Track tagged {languages.name(tagged) if tagged else 'untagged'} is actually "
                                      f"{languages.name(code)} (Whisper {conf:.0%})")
             if any("index" in t for t in res["tracks"]):
-                db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
-                     (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
+                db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts, item_id) VALUES (?,?,?,?,?,?)",
+                     (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now(), item_id))
                 checked += 1
                 found += res["status"] == "ok"
         self._store_langs(app, item_id, files)
@@ -372,8 +372,8 @@ class Engine:
                 continue
             ok += res["status"] == "ok"
             heard_n += 1
-            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
-                 (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now()))
+            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts, item_id) VALUES (?,?,?,?,?,?)",
+                 (app, f["id"], json.dumps([t.get("code", "") for t in res["tracks"]]), res["detail"], now(), item_id))
             slot = db.q1("SELECT * FROM slots WHERE app=? AND file_id=?", (app, f["id"]))
             if slot and slot["status"] != "replacing":
                 status = slot["status"]
@@ -606,8 +606,8 @@ class Engine:
         if heard and not (heard["detail"] or "").startswith("Whisper heard"):
             heard = None
         if any("index" in t for t in result["tracks"]) and not heard:  # read from the file itself: remember it
-            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts) VALUES (?,?,?,?,?)",
-                 (app, f["id"], json.dumps([t.get("code", "") for t in result["tracks"]]), result["detail"], now()))
+            db.x("INSERT OR REPLACE INTO probes (app, file_id, audio, detail, ts, item_id) VALUES (?,?,?,?,?,?)",
+                 (app, f["id"], json.dumps([t.get("code", "") for t in result["tracks"]]), result["detail"], now(), item["item_id"]))
         status, detail = result["status"], result["detail"]
         label = _ep_label(feps) if app == "sonarr" else "Movie"
         release = f.get("sceneName") or os.path.basename(f.get("relativePath") or "")
@@ -1412,9 +1412,14 @@ class Engine:
             return
         tmp = None
         try:
-            tmp = strip.remux(local, p)
-            new_size = strip.verify(tmp, p)
-            dest = strip.swap(local, tmp)
+            # Subarr may want to rewrite this video too (removing a bad embedded subtitle): take turns
+            with peer.file_lock(app, s["file_id"] or slot_id):
+                tmp = strip.remux(local, p)
+                new_size = strip.verify(tmp, p)
+                dest = strip.swap(local, tmp)
+        except peer.Busy as e:
+            state("skipped", (f"{name}: strip postponed", f"{e}. Click Strip tracks to try again."))
+            return
         except (strip.StripError, OSError) as e:
             if tmp:
                 strip._rm(tmp)

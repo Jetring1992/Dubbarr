@@ -516,6 +516,38 @@ with TestClient(app, base_url="http://localhost") as c:
     best, conf, _ = lang._combine([mk(.5, .45), mk(.45, .5), mk(.5, .45)], [])
     check(conf < 0.7, "clips that genuinely disagree stay unsure")
 
+    # ---- the sister app (Subarr)
+    from app import peer as peer_mod
+    kh = {"X-Api-Key": settings.get("api_key")}
+    r = anon.get("/api/peer/hello", headers=kh)
+    check(r.status_code == 200 and r.json().get("app") == "dubbarr", "peer hello answers as dubbarr")
+    check(anon.get("/api/peer/hello", headers={"X-Api-Key": "nope"}).status_code == 401, "peer API needs the key")
+    r = anon.get("/api/peer/files?app=sonarr&item_id=1", headers=kh)
+    files = r.json().get("files", {})
+    check(r.status_code == 200 and files and all({"status", "label", "class", "nodub"} <= set(v) for v in files.values()),
+          f"peer files lists each file's dub status ({len(files)})")
+    r = anon.get("/api/peer/nodub?app=sonarr", headers=kh)
+    check(r.status_code == 200 and isinstance(r.json().get("files"), list), "peer nodub lists files without a dub")
+    check(anon.post("/api/peer/lock", headers=kh, json={"key": "sonarr:5", "owner": "subarr"}).status_code == 200,
+          "Subarr can take a file lock")
+    check(anon.post("/api/peer/lock", headers=kh, json={"key": "sonarr:5", "owner": "dubbarr"}).status_code == 409,
+          "Dubbarr sees the file as busy while Subarr holds it")
+    anon.post("/api/peer/unlock", headers=kh, json={"key": "sonarr:5", "owner": "subarr"})
+    check(peer_mod.take("sonarr:5", "dubbarr"), "lock is free again after unlock")
+    peer_mod.release("sonarr:5", "dubbarr")
+    real_cfg, real_files = peer_mod.configured, peer_mod.files
+    peer_mod.configured = lambda: True
+    sid_file = next(iter(files))
+    peer_mod.files = lambda a, i: {int(sid_file): {"label": "In sync", "class": "ok", "detail": ""}}
+    settings.set("subarr_url", "http://subarr.test:1234")
+    page = c.get("/item/sonarr/1").text
+    check("Subs: In sync" in page and "Open in Subarr" in page, "episode rows show Subarr's subtitle status")
+    peer_mod.configured, peer_mod.files = real_cfg, real_files
+    settings.set("subarr_url", "")
+    check(c.post("/api/settings/test/subarr", headers=h, json={"url": "http://127.0.0.1:9", "api_key": "x"}).status_code == 400,
+          "Subarr test reports an unreachable Subarr")
+    check("Subarr (optional)" in c.get("/settings").text, "settings have a Subarr section")
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
               "/groups", "/filters", "/filters?id=new", "/settings"]:

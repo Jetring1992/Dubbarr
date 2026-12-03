@@ -75,6 +75,9 @@ def conn():
                          ("grabbed", "TEXT")):
             if col not in scols:
                 _conn.execute(f"ALTER TABLE slots ADD COLUMN {col} {ddl}")
+        pcols = {r[1] for r in _conn.execute("PRAGMA table_info(probes)")}
+        if "item_id" not in pcols:
+            _conn.execute("ALTER TABLE probes ADD COLUMN item_id INTEGER")
         _conn.commit()
     return _conn
 

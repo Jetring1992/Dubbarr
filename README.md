@@ -117,6 +117,18 @@ DUBBARR_CONFIG=./config uvicorn app.main:app --reload --port 6363
 
 Python 3.12 + FastAPI + SQLite. Background work runs on a single worker thread, so actions never race each other.
 
+## Subarr (optional)
+
+[Subarr](https://github.com/Jetring1992/Subarr) keeps subtitles in sync with the audio. Connect the two (Settings → **Subarr** here, Settings → **Dubbarr** there: each takes the other's URL and API key) and:
+
+- **Each shows the other's status** on episode pages ("Subs: In sync" here, "Dub: English ✓" there) with a link across.
+- **Subarr uses what Dubbarr heard.** When Dubbarr's Whisper finds that a track tagged Japanese is really English (or an untagged track's language), Subarr checks and generates subtitles against the right track.
+- **No dub? Subtitles first.** Files without audio in your language rely on their subtitles, so Subarr looks after those first.
+- **They take turns.** Both can rewrite a video (Dubbarr strips tracks, Subarr removes a bad embedded subtitle), so each asks the other first and waits if it's busy with that file.
+- **Files Dubbarr is replacing** are skipped by Subarr until the new file arrives.
+
+Either app works fine without the other.
+
 ## License
 
 Dubbarr is licensed under the [GNU General Public License v3.0](LICENSE), the same license as Sonarr and Radarr.
