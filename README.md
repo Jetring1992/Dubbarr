@@ -47,6 +47,8 @@ Turn on **Strip other audio and subtitle tracks** in a filter (or for everything
 
 ## Install
 
+**Step-by-step for Unraid, Docker Compose, `docker run`, TrueNAS SCALE, Synology and Kubernetes: [docs/INSTALL.md](docs/INSTALL.md).** Short versions below.
+
 ### Unraid
 
 1. Docker → Add Container → Template: paste the URL of [`unraid/dubbarr.xml`](unraid/dubbarr.xml) (or fill in the fields from it).

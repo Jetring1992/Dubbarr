@@ -1,0 +1,85 @@
+# Dubbarr on Kubernetes. Apply in a namespace: kubectl -n media apply -f dubbarr.yaml
+# Edit the "media" volume at the bottom first (same storage Sonarr/Radarr use).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dubbarr-config
+  labels: {app: dubbarr}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dubbarr
+  labels: {app: dubbarr}
+spec:
+  replicas: 1                 # SQLite on /config: never more than one
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: dubbarr}
+  template:
+    metadata:
+      labels: {app: dubbarr}
+    spec:
+      securityContext:
+        runAsUser: 1000         # the user that owns your media
+        runAsGroup: 1000
+        fsGroup: 1000
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: dubbarr
+          image: ghcr.io/jetring1992/dubbarr:latest
+          imagePullPolicy: Always
+          ports:
+            - {name: http, containerPort: 6363}
+          env:
+            - name: TZ
+              value: America/New_York
+            # Optional: secrets instead of the web UI
+            # - name: SONARR_URL
+            #   value: http://sonarr.media.svc.cluster.local:8989
+            # - name: SONARR_API_KEY
+            #   valueFrom: {secretKeyRef: {name: dubbarr, key: sonarr-api-key}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits:
+              memory: 2Gi
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /api/health, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 60
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: tmp, mountPath: /tmp}
+            - {name: media, mountPath: /media, readOnly: true}
+      volumes:
+        - name: config
+          persistentVolumeClaim: {claimName: dubbarr-config}
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+        - name: media               # EDIT ME: the storage Sonarr/Radarr use
+          hostPath: {path: /srv/media, type: Directory}
+          # persistentVolumeClaim: {claimName: media}
+          # nfs: {server: 192.168.1.10, path: /export/media}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dubbarr
+  labels: {app: dubbarr}
+spec:
+  selector: {app: dubbarr}
+  ports:
+    - {name: http, port: 6363, targetPort: http}
