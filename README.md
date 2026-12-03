@@ -2,6 +2,13 @@
 
 # Dubbarr
 
+<p align="center">
+  <a href="https://github.com/Jetring1992/dubbarr/wiki"><b>Wiki</b></a> ·
+  <a href="https://github.com/Jetring1992/dubbarr/wiki/Installation">Installation</a> ·
+  <a href="https://github.com/Jetring1992/dubbarr/discussions">Discussions</a> ·
+  <a href="https://github.com/Jetring1992/dubbarr/issues/new/choose">Report a bug</a>
+</p>
+
 Dubbarr checks the files in Sonarr and Radarr for an audio track in **the language you choose: English by default**, or Spanish, French, German, Portuguese, Japanese and 25+ others. It's built for anime, where releases labeled "Dual Audio" or "Multi" sometimes turn out to be Japanese and Portuguese, or Japanese and other languages (Spanish, German, Italian, French, etc.), with no English at all. If you need Spanish instead, it catches Japanese + English releases with no Spanish the same way.
 
 - **Primary + secondary languages:** the **primary** language is required (English out of the box); **secondary** languages are allowed to stay but don't count toward passing. Set defaults in Settings and override per filter. For example, Anime: primary English, secondary Japanese; a "Latino" filter: primary Spanish.

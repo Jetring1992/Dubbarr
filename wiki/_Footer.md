@@ -1,0 +1,1 @@
+[Dubbarr](https://github.com/Jetring1992/dubbarr) · [Discussions](https://github.com/Jetring1992/dubbarr/discussions) · [Report a bug](https://github.com/Jetring1992/dubbarr/issues/new/choose) · GPL-3.0 · This wiki is generated from the `wiki/` folder of the repo — edit it there.

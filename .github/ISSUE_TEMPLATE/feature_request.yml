@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest an idea for Dubbarr
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Not sure yet? Start a conversation in [Discussions → Ideas](https://github.com/Jetring1992/dubbarr/discussions) first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://github.com/Jetring1992/dubbarr/discussions
+    about: Ask questions and share setups in Discussions.
+  - name: Wiki
+    url: https://github.com/Jetring1992/dubbarr/wiki
+    about: Installation, settings and troubleshooting.
+  - name: Report a security vulnerability
+    url: https://github.com/Jetring1992/dubbarr/security/advisories/new
+    about: Please report security problems privately.

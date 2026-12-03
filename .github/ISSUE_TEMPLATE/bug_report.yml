@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in Dubbarr isn't working
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please check the [Troubleshooting](https://github.com/Jetring1992/dubbarr/wiki/Troubleshooting) page first.
+        **Security problems:** don't post them here — use [Report a vulnerability](https://github.com/Jetring1992/dubbarr/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Dubbarr version
+      description: Shown at the bottom of the sidebar.
+      placeholder: v1.13.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - Unraid (Community Applications)
+        - Docker Compose
+        - Other Docker
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the show …
+        2. Click …
+  - type: textarea
+    id: activity
+    attributes:
+      label: Activity lines
+      description: Copy the relevant lines from Dubbarr's Activity page.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Container log
+      description: Unraid → Docker → Dubbarr → Logs (or `docker logs dubbarr`). Remove any API keys.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, Sonarr/Radarr versions, file details (release name, audio tracks).

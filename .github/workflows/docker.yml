@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore:   # docs-only changes don't need a new image
+      - "wiki/**"
+      - "**.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/dependabot.yml"
+      - ".github/workflows/codeql.yml"
+      - ".github/workflows/wiki.yml"
   workflow_dispatch:
 
 permissions:
