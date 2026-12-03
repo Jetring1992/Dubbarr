@@ -7,6 +7,7 @@ Dubbarr works through one task at a time in the background. **Sidebar → Tasks*
 
 ## Buttons
 
+- **Pause / Resume** (also in the sidebar under *Worker*) — background work (scans, language checks, waiting-for-dub checks) waits; a running check stops at its next file and picks up again on Resume. Things you click — Try again, searches, Whisper checks, restores — still run. The top corner shows *Paused*. A restart un-pauses.
 - **Stop current** — stops the running task at its next file. What it already finished is kept.
 - **Clear queue** — drops everything waiting. Scheduled scans and checks come back on their own; anything you clicked would need clicking again.
 

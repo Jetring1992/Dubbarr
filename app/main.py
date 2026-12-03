@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, peer, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -166,7 +166,7 @@ def render(request, name, **ctx):
         "dry_run": settings.get("dry_run"),
         "apps": {a: arr.client(a).configured for a in ("sonarr", "radarr")},
         "next_scan": engine.next_full_scan,
-        "busy": engine.current is not None or engine.queue_size() > 0,
+        "busy": engine.current is not None or engine.queue_size() > 0, "paused": engine.paused,
         "queued": engine.queue_size() + (1 if engine.current is not None else 0),
         "pinned": [f for f in filters.all_filters() if f["pinned"]],
         "user": request.state.user,
@@ -560,7 +560,18 @@ def api_tasks():
         first = [engine.describe(j) for j in jobs[:3]]
         out.append({"kind": name, "count": len(jobs), "examples": first})
     out.sort(key=lambda g: -g["count"])
-    return {"now": _task_now(), "queued": len(waiting), "groups": out}
+    return {"now": _task_now(), "queued": len(waiting), "groups": out, "paused": engine.paused}
+
+
+@app.post("/api/pause")
+async def api_pause(request: Request):
+    """Pause background work (scans, language checks, waiting-for-dub checks). Your clicks still run."""
+    data = await body(request)
+    engine.paused = bool(data.get("paused"))
+    db.log("info", "Worker paused" if engine.paused else "Worker resumed",
+           "Background work waits until you resume. Things you click still run." if engine.paused else
+           "Background work continues where it left off.")
+    return {"ok": True, "paused": engine.paused}
 
 
 @app.post("/api/tasks/stop")
@@ -584,6 +595,7 @@ def page_tasks(request: Request):
 def api_status():
     last = db.q1("SELECT MAX(id) m FROM activity")
     return {"version": __version__, "busy": engine.current is not None or engine.queue_size() > 0,
+            "paused": engine.paused,
             "task": _task_now(),
             "queued": engine.queue_size() + (1 if engine.current is not None else 0),
             "activity": (last or {}).get("m") or 0, "queue": engine.queue_size(),

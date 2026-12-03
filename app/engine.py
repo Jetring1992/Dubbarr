@@ -166,6 +166,7 @@ class Engine:
         self.progress = None      # what the current job is doing right now, for the Tasks page
         self.started = None
         self._stop = False
+        self.paused = False       # Pause: background work waits; your clicks (Try again, searches…) still run
         self.pending = set()
         self.pending_lock = threading.Lock()
         self.actions = collections.deque()
@@ -199,6 +200,9 @@ class Engine:
                 return self.urgent.get_nowait()
             except queue.Empty:
                 pass
+            if self.paused:
+                time.sleep(1)
+                continue
             try:
                 return self.jobs.get(timeout=1)
             except queue.Empty:
@@ -235,6 +239,12 @@ class Engine:
         self.progress = {"text": text, "done": done, "total": total, "at": now()}
         if self._stop:
             raise Stopped()
+        # paused: background work (not something you clicked) waits here until Resume, between files
+        while self.paused and self.current and self.current[0] not in self.URGENT:
+            time.sleep(1)
+            if self._stop:
+                raise Stopped()
+        self.progress["at"] = now()
 
     def stop_current(self):
         if self.current:

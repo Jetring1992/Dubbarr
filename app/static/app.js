@@ -46,7 +46,10 @@
 
     function paint(st, done) {
       mode.textContent = "";
-      if (st.busy) {
+      if (st.paused) {
+        mode.appendChild(el("span", "y", "Paused" + (st.queued ? " (" + st.queued + " queued)" : "")));
+        mode.appendChild(document.createTextNode(" · "));
+      } else if (st.busy) {
         const t = st.task;
         const what = t ? t.text + (t.total ? " (" + (t.done || 0) + "/" + t.total + ")" : "") : "Working…";
         const w = el("span", "g topwhat", what + (st.queued > 1 ? " · " + (st.queued - 1) + " queued" : ""));
@@ -370,8 +373,9 @@
     try {
       if (b.dataset.post) {
         if (b.dataset.confirm && !confirm(b.dataset.confirm)) return;
-        await api(b.dataset.post, {});
+        await api(b.dataset.post, b.dataset.body ? JSON.parse(b.dataset.body) : {});
         toast(b.dataset.done || "Done");
+        if (b.hasAttribute("data-reload")) setTimeout(() => location.reload(), 600);
       } else {
         const kind = b.dataset.bulk || b.dataset.act;
         const ids = b.dataset.bulk ? selected() : (b.dataset.ids ? b.dataset.ids.split(",") : [b.dataset.id]);

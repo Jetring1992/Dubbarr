@@ -3,11 +3,14 @@
 {% block content %}
 <div class="bar"><h1>Tasks</h1>
   <div class="right">
+    {% if tasks.paused %}<button class="btn pri" type="button" data-post="/api/pause" data-body='{"paused": false}' data-done="Resumed" data-reload>Resume</button>
+    {% else %}<button class="btn" type="button" data-post="/api/pause" data-body='{"paused": true}' data-done="Paused" data-reload title="Background work waits between files; things you click still run">Pause</button>{% endif %}
     <button class="btn" type="button" data-post="/api/tasks/stop" data-confirm="Stop the task that's running now? What it already finished is kept." data-done="Stopping…" {{ 'disabled' if not tasks.now }}>Stop current</button>
     <button class="btn" type="button" data-post="/api/tasks/clear" data-confirm="Drop all {{ tasks.queued }} waiting task(s)? Scheduled scans and checks come back on their own; anything you clicked would need clicking again." data-done="Queue cleared" {{ 'disabled' if not tasks.queued }}>Clear queue</button>
   </div>
 </div>
 
+{% if tasks.paused %}<div class="flash warn">Paused. Scans and language checks wait (a running one stops at its next file) until you click Resume. Things you click — Try again, searches, Whisper checks, restores — still run.</div>{% endif %}
 <section class="card pad" id="task-now">
   <h2 style="margin:0 0 8px">Running now</h2>
   {% if tasks.now %}

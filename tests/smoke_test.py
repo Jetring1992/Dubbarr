@@ -535,6 +535,27 @@ with TestClient(app, base_url="http://localhost") as c:
     r = c.post("/api/tasks/clear", headers=h, json={})
     check(r.status_code == 200 and engine.queue_size() == 0, "Clear queue empties it")
     check("task" in c.get("/api/status").json(), "status reports the current task")
+    # Pause: background work waits, clicks still run
+    r = c.post("/api/pause", headers=h, json={"paused": True})
+    check(r.status_code == 200 and engine.paused and c.get("/api/status").json().get("paused"), "Pause turns the worker off")
+    engine.urgent.put(("try", "sonarr", 999999))
+    check(engine._next_job()[0] == "try", "clicked work still runs while paused")
+    import threading as _th
+    engine.current, engine._stop = ("probe_item", "sonarr", 1), False
+    got = {}
+    def _run():
+        try:
+            engine.step("x", 1, 3)
+            got["ok"] = True
+        except engine_mod.Stopped:
+            got["stopped"] = True
+    t = _th.Thread(target=_run); t.start(); t.join(1.5)
+    check(t.is_alive(), "a background job waits at its next step while paused")
+    c.post("/api/pause", headers=h, json={"paused": False})
+    t.join(3)
+    check(got.get("ok") and not engine.paused, "Resume lets it continue")
+    engine.current, engine.progress = None, None
+    check("Resume" not in c.get("/tasks").text and "Pause" in c.get("/tasks").text, "Tasks page has Pause")
 
     # ---- the sister app (Subarr)
     from app import peer as peer_mod
