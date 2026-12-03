@@ -36,6 +36,7 @@
     <div class="sidebox">
       <div><span>Sonarr</span>{% if apps.sonarr %}<span class="g">● Connected</span>{% else %}<a href="/settings">Set up</a>{% endif %}</div>
       <div><span>Radarr</span>{% if apps.radarr %}<span class="g">● Connected</span>{% else %}<a href="/settings">Set up</a>{% endif %}</div>
+      <div><span>Subarr</span>{% if subarr_on %}<span class="g">● Connected</span>{% else %}<a href="/settings">Set up</a>{% endif %}</div>
       <div><span>Next scan</span><span>{{ next_scan|ago if next_scan else 'soon' }}</span></div>
       <div><span>Mode</span>{% if dry_run %}<span class="y">Dry run</span>{% else %}<span class="g">Live</span>{% endif %}</div>
       {% if busy %}<div><span>Worker</span><span class="g">Working…</span></div>{% endif %}

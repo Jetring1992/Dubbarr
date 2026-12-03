@@ -21,6 +21,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install fastapi uvicorn jinja2 httpx itsdangerous python-multipart apprise
       - run: python -m tests.smoke_test
+      - run: python -m tests.test_peer
 
   build:
     needs: test

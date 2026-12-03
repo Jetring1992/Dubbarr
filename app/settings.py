@@ -6,6 +6,9 @@ import secrets
 from . import db
 
 DEFAULTS = {
+    # subarr (the sister app): checks subtitles; the two take turns rewriting videos
+    "subarr_url": "",
+    "subarr_api_key": "",
     "sonarr_url": "",
     "sonarr_api_key": "",
     "radarr_url": "",
@@ -59,9 +62,11 @@ DEFAULTS = {
     "default_filter_fix_done": False,
 }
 
-SECRET_KEYS = {"sonarr_api_key", "radarr_api_key", "plex_token", "secret_key", "api_key"}
+SECRET_KEYS = {"sonarr_api_key", "radarr_api_key", "subarr_api_key", "plex_token", "secret_key", "api_key"}
 
 ENV_OVERRIDES = {
+    "subarr_url": "SUBARR_URL",
+    "subarr_api_key": "SUBARR_API_KEY",
     "sonarr_url": "SONARR_URL",
     "sonarr_api_key": "SONARR_API_KEY",
     "radarr_url": "RADARR_URL",

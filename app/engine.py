@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import arr, db, filters, lang, languages, notify, plex, settings, strip
+from . import arr, db, filters, lang, languages, notify, peer, plex, settings, strip
 
 log = logging.getLogger("dubbarr.engine")
 
@@ -1412,9 +1412,14 @@ class Engine:
             return
         tmp = None
         try:
-            tmp = strip.remux(local, p)
-            new_size = strip.verify(tmp, p)
-            dest = strip.swap(local, tmp)
+            with peer.file_lock(app, s["file_id"]):  # Subarr may be rewriting this video too: take turns
+                tmp = strip.remux(local, p)
+                new_size = strip.verify(tmp, p)
+                dest = strip.swap(local, tmp)
+        except peer.Busy as e:
+            db.log("info", f"{name}: strip postponed", f"{e}; it'll be tried again on the next scan.",
+                   app, s["item_id"], slot_id)
+            return
         except (strip.StripError, OSError) as e:
             if tmp:
                 strip._rm(tmp)

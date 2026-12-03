@@ -15,6 +15,17 @@ Dubbarr checks the files in Sonarr and Radarr for an audio track in **the langua
 - **Strips extra tracks (optional):** once a file has primary-language audio, Dubbarr can remove audio and subtitle tracks in languages you don't keep. English + Japanese stays, Portuguese/Spanish/etc. go. No re-encoding, and the original is kept for 7 days by default (adjustable) with a Restore button.
 - **Listens to untagged tracks:** when a track has no language tag, Whisper (running locally) listens to a few clips to decide. If it isn't sure, the file goes to *Needs review* and nothing is deleted.
 
+## Subarr (optional)
+
+[Subarr](https://github.com/Jetring1992/Subarr) checks that subtitles are in sync, re-times them, or makes new ones. Connect the two (Settings → **Subarr** here, Settings → **Dubbarr** there: each takes the other's URL and API key) and:
+
+- **Each shows the other's status** on episode pages ("Subs: In sync" here, "Dub: English ✓" there) with a link across.
+- **Subarr uses what Dubbarr heard.** When Dubbarr has listened to a file's audio tracks, Subarr trusts that over the tags to pick the right track.
+- **No dub? Subtitles first.** Files Dubbarr finds without audio in your language are checked by Subarr first, and fixed or generated, even if the show isn't monitored there.
+- **They take turns.** Both can rewrite a video (Dubbarr strips extra tracks, Subarr strips a bad embedded subtitle), so before either does, it asks the other. If the other is busy with that file, it waits; Dubbarr retries the strip on the next scan.
+
+Either app works fine without the other.
+
 ## How a replacement works
 
 1. Sonarr imports a file, sends Dubbarr a webhook, and Dubbarr checks it within seconds. A scheduled scan catches anything the webhook missed.

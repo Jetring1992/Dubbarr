@@ -14,11 +14,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import arr, auth, db, filters, lang, languages, notify, settings
+from . import arr, auth, db, filters, lang, languages, notify, peer, settings
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.11.1"
+__version__ = "1.12.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -165,6 +165,7 @@ def render(request, name, **ctx):
         "csrf": cookie,
         "dry_run": settings.get("dry_run"),
         "apps": {a: arr.client(a).configured for a in ("sonarr", "radarr")},
+        "subarr_on": peer.configured(),
         "next_scan": engine.next_full_scan,
         "busy": engine.current is not None or engine.queue_size() > 0,
         "queued": engine.queue_size() + (1 if engine.current is not None else 0),
@@ -439,8 +440,12 @@ def item_page(request: Request, app_name: str, item_id: int):
     order = lambda d: sorted(d.items(), key=lambda kv: (kv[0] != flags["primary"], kv[0] not in flags["secondary"], -kv[1],
                                                         languages.name(kv[0]) if kv[0] else "~"))
     summary = {"files": len(real), "audio": order(audio_count), "subs": order(sub_count)}
+    subs_status = peer.files(app_name, item_id) if peer.configured() else {}
+    for s in slots:
+        s["subs"] = subs_status.get(int(s["file_id"])) if s.get("file_id") else None
     return render(request, "item.html", preview=preview, preview_error=preview_error, summary=summary, kept=kept, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
-                  app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
+                  app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"),
+                  subarr_link=peer.link(f"/item/{app_name}/{item_id}") if peer.configured() else "")
 
 
 QUEUE_TABS = [("missing", "Missing language"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
@@ -820,6 +825,7 @@ def api_filter_delete(fid: int):
 
 SETTING_TYPES = {
     "sonarr_url": str, "radarr_url": str, "sonarr_api_key": str, "radarr_api_key": str,
+    "subarr_url": str, "subarr_api_key": str,
     "dry_run": bool, "scan_interval_min": int, "max_actions_per_hour": int, "max_attempts": int,
     "replace_timeout_hours": int, "wait_weekly_weeks": int, "wait_cutoff_months": int,
     "whisper_enabled": bool, "verify_before_replace": bool, "whisper_model": str, "whisper_threshold": float, "whisper_clips": int,
@@ -912,6 +918,16 @@ async def api_credentials(request: Request):
 
 @app.post("/api/settings/test/{app_name}")
 async def api_test(request: Request, app_name: str):
+    if app_name == "subarr":
+        data = await body(request)
+        url = str(data.get("url") or settings.get("subarr_url") or "")
+        key = data.get("api_key")
+        if not key or str(key).startswith("•"):
+            key = settings.get("subarr_api_key")
+        try:
+            return {"ok": True, "version": peer.hello(url, key).get("version", "?")}
+        except (RuntimeError, ValueError) as e:
+            return JSONResponse({"ok": False, "error": str(e)}, 400)
     if app_name not in ("sonarr", "radarr"):
         return JSONResponse({"error": "bad app"}, 400)
     data = await body(request)
@@ -924,6 +940,62 @@ async def api_test(request: Request, app_name: str):
         return {"ok": True, "version": st.get("version", "?")}
     except arr.ArrError as e:
         return JSONResponse({"ok": False, "error": str(e)}, 400)
+
+
+# ------------------------------------------------------------------ the sister app (Subarr)
+
+NODUB = ("missing", "waiting", "gave_up")  # no audio in the primary language (yet)
+
+
+@app.get("/api/peer/hello")
+def peer_hello():
+    return {"app": peer.ME, "version": __version__}
+
+
+@app.get("/api/peer/files")
+def peer_files(app: str, item_id: int):
+    """Per file of a show/movie: dub status and what each audio track really is (heard or read from the file),
+    for Subarr. Keyed by Sonarr/Radarr file id."""
+    if app not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id)) or {"app": app}
+    lname = filters.item_flags(item)["lang_name"]
+    heard = {r["file_id"]: db.jload(r["audio"], []) for r in db.q("SELECT file_id, audio FROM probes WHERE app=?", (app,))}
+    out = {}
+    for s in db.q("SELECT * FROM slots WHERE app=? AND item_id=? AND file_id IS NOT NULL", (app, item_id)):
+        label, cls = STATUS.get(s["status"], STATUS["unscanned"])
+        out[str(s["file_id"])] = {"status": s["status"], "label": label.format(lname), "class": cls,
+                                  "detail": (s["detail"] or "")[:300], "nodub": s["status"] in NODUB,
+                                  "audio": heard.get(s["file_id"])}
+    return {"files": out, "url": f"/item/{app}/{item_id}"}
+
+
+@app.get("/api/peer/nodub")
+def peer_nodub(app: str):
+    """Files with no audio in the primary language: Subarr looks after their subtitles first."""
+    if app not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    rows = db.q(f"SELECT item_id, file_id FROM slots WHERE app=? AND file_id IS NOT NULL AND status IN "
+                f"({','.join('?' * len(NODUB))})", (app, *NODUB))
+    return {"files": rows}
+
+
+@app.post("/api/peer/lock")
+async def peer_lock(request: Request):
+    data = await body(request)
+    k, owner = str(data.get("key") or ""), str(data.get("owner") or "")
+    if not k or not owner:
+        return JSONResponse({"error": "key and owner"}, 400)
+    if not peer.take(k, owner):
+        return JSONResponse({"ok": False, "busy": True}, 409)
+    return {"ok": True}
+
+
+@app.post("/api/peer/unlock")
+async def peer_unlock(request: Request):
+    data = await body(request)
+    peer.release(str(data.get("key") or ""), str(data.get("owner") or ""))
+    return {"ok": True}
 
 
 @app.post("/api/settings/test-notify")

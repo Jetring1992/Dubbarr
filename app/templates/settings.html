@@ -19,6 +19,17 @@
   </section>
   {% endfor %}
 
+  <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
+    <h2>Subarr (optional)</h2>
+    <p class="sub" style="margin:0">Subarr checks that subtitles are in sync. Connected, each app shows the other's status on episode pages, Subarr uses what Dubbarr heard on each audio track, files with no dub get their subtitles looked after first, and the two take turns when both want to rewrite the same video. In Subarr, add this Dubbarr's URL and its API key (under Security below).</p>
+    <div class="grid2">
+      <label class="field">URL<input class="input" name="subarr_url" value="{{ s.subarr_url }}" placeholder="http://192.168.1.10:6464" {{ 'disabled' if s.subarr_url_from_env }}></label>
+      <label class="field">API key <span>{{ '(set by environment variable)' if s.subarr_api_key_from_env else "(Subarr → Settings, \"Subarr's API key\")" }}</span>
+        <input class="input" name="subarr_api_key" type="password" value="{{ s.subarr_api_key }}" placeholder="paste API key" {{ 'disabled' if s.subarr_api_key_from_env }}></label>
+    </div>
+    <div class="bar"><button type="button" class="btn sm" data-test="subarr">Test connection</button></div>
+  </section>
+
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
     <h2>Language</h2>
     <p class="sub" style="margin:0">Defaults for anything a filter doesn't set. The <b>primary</b> language is required: a file without primary-language audio gets replaced. <b>Secondary</b> languages are allowed to stay when tracks are stripped, but don't count toward passing.</p>

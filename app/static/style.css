@@ -221,3 +221,7 @@ body.selecting .pcheck{display:block}
 body.selecting .poster{cursor:pointer}
 body.selecting .poster:has(.pcheck:checked) .img{outline:3px solid var(--accent);outline-offset:-3px}
 @media (max-width:700px){.toolbar{margin:0 -16px;padding:4px 8px}.main>.toolbar:first-child{margin-top:-16px}.tb{min-width:58px;height:56px;font-size:11px}.tb-search input{width:110px}.posters{grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:16px 12px}}
+
+.subschip{display:inline-block;margin-top:5px;font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
+.subschip.s-ok{color:#5fd3a5;border-color:#1f4a3b}.subschip.s-miss{color:#f2994a;border-color:#4a3320}
+.subschip.s-rep{color:#7ab8f5;border-color:#203a55}.subschip.s-rev{color:#e9c46a;border-color:#4a4120}
