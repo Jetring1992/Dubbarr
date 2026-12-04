@@ -19,7 +19,7 @@ Filters can override both.
 
 ## Track cleanup
 
-[Track stripping](Track-Stripping) defaults: on/off for items no filter covers, strip subtitles too, auto-strip recent imports (24 h), skip hardlinked files, set default track, keep originals (7 days).
+[Track stripping](Track-Stripping) defaults (when Subarr is connected, Subarr decides which subtitles are kept; Dubbarr does the remux for both. The *strip subtitles* switch then reads *Controlled by Subarr*): on/off for items no filter covers, strip subtitles too, auto-strip recent imports (24 h), skip hardlinked files, set default track, keep originals (7 days).
 
 ## Replaced files
 

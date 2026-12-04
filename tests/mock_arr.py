@@ -124,6 +124,14 @@ def episodefiles(seriesId: int):
     return [f for f in S["files"].values() if f["seriesId"] == seriesId]
 
 
+@app.get("/api/v3/episodefile/{fid}")
+def episodefile(fid: int):
+    if fid not in S["files"]:
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"message": "not found"}, 404)
+    return S["files"][fid]
+
+
 @app.delete("/api/v3/episodefile/{fid}")
 def del_ef(fid: int):
     rec("delete_episodefile", fid)

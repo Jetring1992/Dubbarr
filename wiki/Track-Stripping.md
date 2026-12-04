@@ -11,6 +11,14 @@ Optionally remove audio and subtitle tracks you don't want — keeping only your
 - Verifies the new file before swapping it in.
 - The original goes to a hidden **`.dubbarr-recycle`** folder for **7 days** (adjustable), with a **Restore original** button.
 
+## Subtitles and Subarr
+
+When Subarr is connected, Subarr decides which subtitles are kept; Dubbarr does the remux for both.
+
+- Without Subarr: subtitles in your primary/secondary languages and untagged subtitles are kept (if *Strip subtitles too* is on).
+- With Subarr (0.12+, subtitle clean-up): the subtitle languages Subarr keeps replace that list — or all subtitles are kept if Subarr keeps all. Untagged subtitles are always kept; forced ones when their language is kept or unknown. Audio rules don't change.
+- Subarr can also ask Dubbarr to remove specific subtitle tracks. They're merged into Dubbarr's own plan for that file (or done as a subtitle-only remux if Dubbarr wouldn't otherwise touch it), with the same checks and a restorable original.
+
 ## Turning it on
 
 - Per [filter](Filters): *Track stripping*, or globally in **Settings → Track cleanup**.

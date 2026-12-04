@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS groups (
 CREATE TABLE IF NOT EXISTS strips (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
   path TEXT, recycle_path TEXT, removed TEXT, saved_bytes INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS peer_strip (
+  app TEXT, file_id INTEGER, item_id INTEGER, path TEXT, tracks TEXT, by TEXT, ts REAL,
+  PRIMARY KEY (app, file_id));
 CREATE TABLE IF NOT EXISTS replaced (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
   path TEXT, recycle_path TEXT, release TEXT, status TEXT);
@@ -75,6 +78,9 @@ def conn():
                          ("grabbed", "TEXT")):
             if col not in scols:
                 _conn.execute(f"ALTER TABLE slots ADD COLUMN {col} {ddl}")
+        stcols = {r[1] for r in _conn.execute("PRAGMA table_info(strips)")}
+        if "file_id" not in stcols:
+            _conn.execute("ALTER TABLE strips ADD COLUMN file_id INTEGER")
         pcols = {r[1] for r in _conn.execute("PRAGMA table_info(probes)")}
         if "item_id" not in pcols:
             _conn.execute("ALTER TABLE probes ADD COLUMN item_id INTEGER")

@@ -1,4 +1,4 @@
-"""The sister app: Dubbarr <-> Subarr.
+"""The sister app: Subarr <-> Dubbarr.
 
 Optional. Each app works on its own; if the other one isn't set up or can't be reached, nothing waits on it.
 
@@ -8,6 +8,13 @@ The two talk over a small HTTP API, each with the other's API key (X-Api-Key):
   GET  /api/peer/nodub?app=sonarr               (Dubbarr) files with no audio in your language
   POST /api/peer/lock    {"key", "owner"}       "I'm about to rewrite this video": 409 if the other is busy with it
   POST /api/peer/unlock  {"key", "owner"}
+  GET  /api/peer/subs_policy                    (Subarr) which subtitles to keep:
+                                                {"keep_all": bool, "languages": ["eng", ...]}
+  POST /api/peer/strip   {"app", "file_id", "path", "tracks": [{"n", "codec", "lang", "title", "why"}], "by"}
+                                                (Dubbarr) remove these subtitle tracks in your next remux of the
+                                                file: 202 queued, 409 busy, 4xx refused
+
+hello also lists "features", so each side only uses what the other has.
 
 Both apps rewrite videos (Dubbarr strips extra tracks, Subarr strips a bad embedded subtitle), so before either
 rebuilds a file it takes the lock on its own side and asks the other app for it too. Whoever gets it first goes;
@@ -27,7 +34,7 @@ from . import settings
 ME, OTHER = "dubbarr", "subarr"
 LOCK_TTL = 3 * 3600          # a lock that's never released (crash) expires
 WAIT = 30 * 60               # how long to wait for the other app to finish with a file
-log = logging.getLogger("dubbarr.peer")
+log = logging.getLogger("subarr.peer")
 
 _locks = {}                   # key -> (owner, expires)
 _lk = threading.Lock()
@@ -108,6 +115,43 @@ def files(app, item_id):
 
 def link(path=""):
     return url() + path if url() else ""
+
+
+_info = {"t": 0.0, "data": None}
+
+
+def info(max_age=300):
+    """The other app's hello (cached), or None if it isn't set up or reachable. Never raises."""
+    if not configured():
+        return None
+    if time.time() - _info["t"] > max_age:
+        try:
+            _info["data"] = hello()
+        except Exception:  # noqa: BLE001
+            _info["data"] = None
+        _info["t"] = time.time()
+    return _info["data"]
+
+
+def has(feature):
+    return feature in ((info() or {}).get("features") or [])
+
+
+def subs_policy():
+    """(Dubbarr) Subarr's subtitle policy, or None: then use your own settings."""
+    if not has("subs_policy"):
+        return None
+    data = get_json("/api/peer/subs_policy", None)
+    return data if isinstance(data, dict) and "keep_all" in data else None
+
+
+def request_strip(app, file_id, path, tracks):
+    """(Subarr) ask Dubbarr to remove these subtitle tracks in its remux. True if it took the job."""
+    if not has("strip_request"):
+        return False
+    r = _req("POST", "/api/peer/strip", timeout=15,
+             json={"app": app, "file_id": int(file_id), "path": path, "tracks": tracks, "by": ME})
+    return r is not None and r.status_code in (200, 202)
 
 
 # ------------------------------------------------------------------ the shared file lock

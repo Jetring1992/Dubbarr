@@ -14,11 +14,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import arr, auth, db, filters, lang, languages, notify, peer, settings
+from . import arr, auth, db, filters, lang, languages, notify, peer, settings, strip
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -381,8 +381,12 @@ def item_page(request: Request, app_name: str, item_id: int):
         rows.sort(key=lambda x: x["label"])
     acts = db.q("SELECT * FROM activity WHERE app=? AND item_id=? ORDER BY id DESC LIMIT 40", (app_name, item_id))
     strips = {}
+    strips_by_file = {}
     for r in db.q("SELECT * FROM strips WHERE app=? AND item_id=? AND status='done' ORDER BY id", (app_name, item_id)):
-        strips[r["slot_id"]] = r
+        if r["slot_id"] is not None:
+            strips[r["slot_id"]] = r
+        if r["file_id"] is not None:
+            strips_by_file[r["file_id"]] = r
     kept = {r["slot_id"]: r for r in db.q("SELECT * FROM replaced WHERE app=? AND item_id=? AND status='kept'",
                                            (app_name, item_id))}
     flags = filters.item_flags(item)
@@ -442,7 +446,7 @@ def item_page(request: Request, app_name: str, item_id: int):
     subs_peer = peer.files(app_name, item_id) if peer.configured() else {}
     return render(request, "item.html", subs_peer=subs_peer, subarr_link=peer.link(f"/item/{app_name}/{item_id}"),
                   preview=preview, preview_error=preview_error, summary=summary, kept=kept, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
-                  app_name=app_name, strips=strips, recycle_days=settings.get("recycle_days"))
+                  app_name=app_name, strips=strips, strips_by_file=strips_by_file, recycle_days=settings.get("recycle_days"))
 
 
 QUEUE_TABS = [("missing", "Missing language"), ("waiting", "Waiting for dub"), ("replacing", "Replacing"),
@@ -526,7 +530,14 @@ def _media_writable():
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request):
     base = str(request.base_url).rstrip("/")
+    subs_ctrl = None
+    if peer.configured() and peer.has("subs_policy"):
+        pol = strip.subs_policy()
+        if pol:
+            subs_ctrl = ("keeping all subtitles" if pol["keep_all"] else
+                         "keeping " + (", ".join(languages.name(c) for c in sorted(pol["languages"])) or "untagged only"))
     return render(request, "settings.html", s=settings.all_public(), base_url=base, media_writable=_media_writable(),
+                  subs_ctrl=subs_ctrl, subarr_connected=peer.configured(),
                   whisper_ok=lang.whisper_available(), username=(db.q1("SELECT username FROM users") or {}).get("username", ""),
                   events=notify.EVENTS, welcome=request.query_params.get("welcome"))
 
@@ -1007,7 +1018,7 @@ def _peer_audio(tracks):
 
 @app.get("/api/peer/hello")
 def peer_hello():
-    return {"app": peer.ME, "version": __version__}
+    return {"app": peer.ME, "version": __version__, "features": ["strip_request"]}
 
 
 @app.get("/api/peer/files")
@@ -1059,6 +1070,47 @@ def peer_nodub(app: str):
         if pr["file_id"] not in seen and codes and prim not in codes and "" not in codes:
             rows.append({"file_id": pr["file_id"], "item_id": pr["item_id"]})
     return {"files": rows}
+
+
+@app.post("/api/peer/strip")
+async def peer_strip(request: Request):
+    """Subarr asks Dubbarr to remove these subtitle tracks in its remux of the file, so a file is rebuilt once.
+    202 queued; 409 when Dubbarr can't do it (dry run, hardlinked/seeding, unreachable): Subarr then does it."""
+    data = await body(request)
+    a = data.get("app")
+    if a not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    try:
+        file_id = int(data.get("file_id"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad file_id"}, 400)
+    tracks = data.get("tracks")
+    if not isinstance(tracks, list) or not tracks or not all(isinstance(t, dict) and "n" in t for t in tracks):
+        return JSONResponse({"error": "tracks: a list of {n, codec, lang, title, why}"}, 400)
+    # trust Sonarr/Radarr for which file this is; fall back to what Subarr sent if they can't be asked
+    path, item_id = str(data.get("path") or ""), None
+    try:
+        f = arr.client(a).file(file_id) or {}
+        path = f.get("path") or path
+        item_id = f.get("seriesId") if a == "sonarr" else f.get("movieId")
+    except arr.ArrError as e:
+        if "HTTP 404" in str(e):
+            return JSONResponse({"error": "unknown file"}, 404)
+        sl = db.q1("SELECT item_id, path FROM slots WHERE app=? AND file_id=?", (a, file_id))
+        if sl:
+            item_id, path = sl["item_id"], sl["path"] or path
+    if not path:
+        return JSONResponse({"error": "unknown file"}, 404)
+    if settings.get("dry_run"):
+        return JSONResponse({"error": "Dubbarr is in dry run"}, 409)
+    try:
+        strip.check_writable(settings.map_path(path))
+    except (strip.StripError, OSError) as e:
+        return JSONResponse({"error": str(e)}, 409)
+    db.x("INSERT OR REPLACE INTO peer_strip (app, file_id, item_id, path, tracks, by, ts) VALUES (?,?,?,?,?,?,?)",
+         (a, file_id, item_id, path, json.dumps(tracks), str(data.get("by") or peer.OTHER), time.time()))
+    engine.enqueue("peer_strip", a, file_id)
+    return JSONResponse({"queued": True}, 202)
 
 
 @app.post("/api/peer/lock")

@@ -223,14 +223,14 @@ with TestClient(app, base_url="http://localhost") as c:
     real_del = mock_arr.del_ef
     stuck = lambda fid: {}  # Sonarr "accepts" the delete but the file stays
     for r in mock_arr.app.router.routes:
-        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}":
+        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}" and "DELETE" in getattr(r, "methods", ()):
             r.endpoint = stuck; r.dependant.call = stuck
     mock_arr.calls.clear()
     engine.job_try("sonarr", 13, True, True)
     check(not [x for x in mock_arr.calls if x[0] == "grab"] and "Couldn't remove" in slot(13)["detail"],
           "old file still there after delete: nothing grabbed (avoids 'not an upgrade')")
     for r in mock_arr.app.router.routes:
-        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}":
+        if getattr(r, "path", "") == "/api/v3/episodefile/{fid}" and "DELETE" in getattr(r, "methods", ()):
             r.endpoint = real_del; r.dependant.call = real_del
 
     # ---- waiting for dub (movie with no candidates)
@@ -345,6 +345,98 @@ with TestClient(app, base_url="http://localhost") as c:
         check(False, "no-English file refuses to strip")
     except strip.StripError:
         check(True, "no-English file refuses to strip")
+
+    # ---- Subarr owns the subtitle choice (its subtitle policy)
+    # a fresh file (the one above may have been stripped already): JPN/ENG/POR audio, ENG/POR/untagged subtitles
+    src = os.path.join(media, "subs.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=4",
+                    "-f", "lavfi", "-i", "sine=f=300:d=4", "-f", "lavfi", "-i", "sine=f=400:d=4",
+                    "-f", "lavfi", "-i", "sine=f=500:d=4", "-i", srt, "-i", srt, "-i", srt,
+                    "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "4", "-map", "5", "-map", "6",
+                    "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt",
+                    "-metadata:s:a:0", "language=jpn", "-metadata:s:a:1", "language=eng", "-metadata:s:a:2", "language=por",
+                    "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=por", "-metadata:s:s:2", "language=und",
+                    "-y", src], check=True)
+    from app import peer as _peer
+    real_policy = _peer.subs_policy
+    settings.set("strip_subtitles", True)
+    subs_drops = lambda p: sorted(r for st, r in p["drop"] if st["type"] == "subtitle")
+    _peer.subs_policy = lambda: {"keep_all": True, "languages": []}
+    check(subs_drops(strip.plan(src, "eng", ["eng", "jpn"])) == [], "Subarr keep_all: no subtitle is dropped")
+    _peer.subs_policy = lambda: {"keep_all": False, "languages": ["eng"]}
+    p = strip.plan(src, "eng", ["eng", "por"])  # Portuguese is Dubbarr's secondary here
+    check(subs_drops(p) == ["Portuguese subtitles (Subarr)"] and
+          not any(st["type"] == "audio" and st["lang"] == "por" for st, _ in p["drop"]),
+          f"Subarr ['eng'] drops Portuguese subtitles even though Portuguese is secondary; audio rules unchanged ({subs_drops(p)})")
+    def _down():
+        raise RuntimeError("Subarr unreachable")
+    _peer.subs_policy = _down
+    check(subs_drops(strip.plan(src, "eng", ["eng", "jpn"])) == ["Portuguese subtitles"],
+          "Subarr unreachable: Dubbarr's own rules apply")
+    _peer.subs_policy = lambda: None
+    settings.set("strip_subtitles", False)
+    check(subs_drops(strip.plan(src, "eng", ["eng", "jpn"])) == [], "no policy + strip subtitles off: nothing dropped")
+    _peer.subs_policy = real_policy
+
+    # ---- Subarr asks Dubbarr to remove subtitle tracks (one remux)
+    check("strip_request" in anon.get("/api/peer/hello", headers={"X-Api-Key": settings.get("api_key")}).json().get("features", []),
+          "hello lists strip_request")
+    kh = {"X-Api-Key": settings.get("api_key")}
+    req_file = os.path.join(media, "req.mkv")
+    shutil.copy(src, req_file)
+    mock_arr.S["files"][777] = {"id": 777, "seriesId": 1, "seasonNumber": 1, "path": req_file,
+                                "relativePath": "req.mkv", "mediaInfo": {"audioLanguages": "jpn/eng/por"}}
+    por_sub = {"n": 1, "codec": "subrip", "lang": "por", "title": "", "why": "Portuguese subtitles"}
+    settings.set("dry_run", True)
+    r = anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 777, "path": req_file,
+                                                        "tracks": [por_sub], "by": "subarr"})
+    check(r.status_code == 409 and "dry run" in r.json().get("error", ""), "dry run: 409, Subarr does it itself")
+    settings.set("dry_run", False)
+    check(anon.post("/api/peer/strip", headers=kh, json={"app": "nope", "file_id": 777, "tracks": [por_sub]}).status_code == 400,
+          "bad app: 400")
+    r = anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 999999, "path": "/x", "tracks": [por_sub]})
+    check(r.status_code == 404, f"unknown file: 404 ({r.status_code} {r.text[:120]})")
+    os.link(req_file, req_file + ".seed")
+    check(anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 777, "path": req_file,
+                                                          "tracks": [por_sub]}).status_code == 409, "hardlinked file: 409")
+    os.remove(req_file + ".seed")
+    r = anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 777, "path": req_file,
+                                                        "tracks": [por_sub], "by": "subarr"})
+    check(r.status_code == 202 and r.json().get("queued") and
+          db.q1("SELECT 1 FROM peer_strip WHERE app='sonarr' AND file_id=777"), "request stored and queued: 202")
+    engine.job_peer_strip("sonarr", 777)
+    streams, _, _ = strip.probe_all(req_file)
+    subs_left = [st["lang"] for st in streams if st["type"] == "subtitle"]
+    check(subs_left == ["eng", ""] and sum(1 for st in streams if st["type"] == "audio") == 3,
+          f"the Portuguese subtitle is gone, audio untouched ({subs_left})")
+    check(db.q1("SELECT 1 FROM activity WHERE title LIKE 'Removed subtitles for Subarr: Portuguese subtitles%'") is not None,
+          "Activity: Removed subtitles for Subarr")
+    rec = db.q1("SELECT * FROM strips WHERE file_id=777")
+    check(rec and os.path.isfile(rec["recycle_path"]), "original recycled, restorable")
+    check(not db.q1("SELECT 1 FROM peer_strip WHERE file_id=777"), "request cleared when done")
+    # a track that no longer matches (the file changed) is skipped
+    anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 777, "path": req_file, "by": "subarr",
+                                                    "tracks": [{"n": 0, "codec": "subrip", "lang": "fra", "title": "",
+                                                                "why": "French subtitles"}]})
+    engine.job_peer_strip("sonarr", 777)
+    check([st["lang"] for st in strip.probe_all(req_file)[0] if st["type"] == "subtitle"] == ["eng", ""] and
+          db.q1("SELECT 1 FROM activity WHERE title LIKE '%skipped a subtitle Subarr asked to remove%'") is not None,
+          "a requested track that no longer matches is skipped and logged")
+    # a file with no English audio: Dubbarr wouldn't strip it, but still removes what Subarr asked for
+    nojp = os.path.join(media, "nojp.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", src, "-map", "0:v", "-map", "0:a:0", "-map", "0:s:0", "-map", "0:s:1",
+                    "-c", "copy", "-y", nojp], check=True)
+    mock_arr.S["files"][778] = {"id": 778, "seriesId": 1, "seasonNumber": 1, "path": nojp, "relativePath": "nojp.mkv",
+                                "mediaInfo": {"audioLanguages": "jpn"}}
+    r = anon.post("/api/peer/strip", headers=kh, json={"app": "sonarr", "file_id": 778, "path": nojp,
+                                                        "tracks": [por_sub], "by": "subarr"})
+    engine.job_peer_strip("sonarr", 778)
+    st2 = strip.probe_all(nojp)[0]
+    check(r.status_code == 202 and [x["lang"] for x in st2 if x["type"] == "subtitle"] == ["eng"] and
+          [x["lang"] for x in st2 if x["type"] == "audio"] == ["jpn"],
+          "no English audio: a subtitle-only remux still removes the requested track")
+    mock_arr.S["files"].pop(777, None)
+    mock_arr.S["files"].pop(778, None)
     shutil.rmtree(media, ignore_errors=True)
     settings.set("dry_run", True)
 
@@ -588,6 +680,15 @@ with TestClient(app, base_url="http://localhost") as c:
     check(c.post("/api/settings/test/subarr", headers=h, json={"url": "http://127.0.0.1:9", "api_key": "x"}).status_code == 400,
           "Subarr test reports an unreachable Subarr")
     check("Subarr (optional)" in c.get("/settings").text, "settings have a Subarr section")
+    real = (peer_mod.configured, peer_mod.has, peer_mod.subs_policy)
+    peer_mod.configured, peer_mod.has = (lambda: True), (lambda f: True)
+    peer_mod.subs_policy = lambda: {"keep_all": False, "languages": ["eng", "jpn"]}
+    page = c.get("/settings").text
+    check("Controlled by Subarr: keeping English, Japanese" in page and 'name="strip_subtitles"' not in page,
+          "settings: subtitle stripping shows as controlled by Subarr")
+    peer_mod.subs_policy = lambda: {"keep_all": True, "languages": []}
+    check("Controlled by Subarr: keeping all subtitles" in c.get("/settings").text, "settings: keeping all subtitles")
+    peer_mod.configured, peer_mod.has, peer_mod.subs_policy = real
 
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",

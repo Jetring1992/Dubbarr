@@ -293,6 +293,7 @@ class Engine:
             "restore_original": lambda: "Restoring an original", "restore": lambda: "Restoring a stripped file",
             "waiting_checks": lambda: "Checking for dubs", "digest": lambda: "Sending the digest",
             "recycle_cleanup": lambda: "Emptying the recycle bins",
+            "peer_strip": lambda: "Removing subtitles for Subarr",
         }.get(name, lambda: name.replace("_", " ").capitalize())().strip(": ")
 
     def _scheduler(self):
@@ -306,6 +307,9 @@ class Engine:
                 self.enqueue("waiting_checks")
                 if db.q1("SELECT 1 FROM slots WHERE status='replacing'"):
                     self.enqueue("check_queue")
+                # Subarr's subtitle removals that had to wait (the file was busy): try again every 10 minutes
+                for r in db.q("SELECT app, file_id FROM peer_strip WHERE ts < ?", (now() - 600,)):
+                    self.enqueue("peer_strip", r["app"], r["file_id"])
                 if settings.get("digest_enabled") and now() - float(settings.get("last_digest") or 0) > 30 * DAY:
                     self.enqueue("digest")
                 if now() - float(settings.get("last_backup") or 0) > DAY:
@@ -1531,6 +1535,90 @@ class Engine:
             log.warning("rescan failed: %s", e)
         plex.refresh(s["path"])
         self._refresh_item(app, s["item_id"])
+
+    def job_peer_strip(self, app, file_id):
+        """Subarr asked for subtitle tracks to go. Do it in ONE remux together with Dubbarr's own plan for the file
+        (its audio/subtitle drops and default-track fix), or a subtitle-only remux if Dubbarr wouldn't otherwise
+        touch it. Same safety as stripping: -c copy, verified, original recycled and restorable."""
+        req = db.q1("SELECT * FROM peer_strip WHERE app=? AND file_id=?", (app, file_id))
+        if not req:
+            return
+        local = settings.map_path(req["path"])
+        slot = db.q1("SELECT * FROM slots WHERE app=? AND file_id=?", (app, file_id))
+        item_id = req["item_id"] or (slot["item_id"] if slot else None)
+        item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id)) if item_id else None
+        name = (f"{item['title']} {slot['label'] if slot and app == 'sonarr' else ''}".strip() if item
+                else os.path.basename(local))
+        sid = slot["slot_id"] if slot else None
+
+        def done_with(level=None, title=None, msg=None):
+            db.x("DELETE FROM peer_strip WHERE app=? AND file_id=? AND ts=?", (app, file_id, req["ts"]))
+            if title:
+                db.log(level, title, msg, app, item_id, sid)
+
+        if settings.get("dry_run"):
+            return done_with("info", f"{name}: didn't remove subtitles for Subarr", "Dubbarr is in dry run.")
+        try:
+            strip.check_writable(local)
+        except (strip.StripError, OSError) as e:
+            return done_with("warn", f"{name}: didn't remove subtitles for Subarr", str(e))
+        self.step(f"Removing subtitles for Subarr: {name}")
+        tmp = None
+        try:
+            with peer.file_lock(app, file_id):
+                streams, _, _ = strip.probe_all(local)
+                requested, stale = strip.match_requested(streams, db.jload(req["tracks"], []))
+                for t in stale:
+                    db.log("info", f"{name}: skipped a subtitle Subarr asked to remove",
+                           f"Track {t.get('n')} ({t.get('lang') or 'untagged'} {t.get('codec') or ''} "
+                           f"“{t.get('title') or ''}”) isn't in the file any more as described; the file changed.",
+                           app, item_id, sid)
+                if not requested:
+                    return done_with()
+                flags = filters.item_flags(item) if item else None
+                p = None
+                if flags and flags["strip"] and slot and slot["status"] == "ok":
+                    try:  # Dubbarr's own plan for the file, with Subarr's tracks merged in
+                        p = strip.plan(local, flags["primary"], flags["keep"], flags["whisper"], requested=requested)
+                    except strip.StripError:
+                        p = None
+                if p is None:  # Dubbarr wouldn't touch this file itself: just Subarr's subtitles
+                    p = strip.plan_subs_only(local, requested)
+                tmp = strip.remux(local, p)
+                new_size = strip.verify(tmp, p, tolerance=1.5)
+                dest = strip.swap(local, tmp)
+        except peer.Busy as e:
+            db.log("info", f"{name}: removing subtitles for Subarr postponed", f"{e}; tried again later.",
+                   app, item_id, sid)
+            return  # the request stays; the scheduler queues it again
+        except (strip.StripError, OSError) as e:
+            if tmp:
+                strip._rm(tmp)
+            return done_with("error", f"{name}: couldn't remove subtitles for Subarr, original untouched", str(e))
+        theirs = [why for st, why in p["drop"] if st["index"] in requested]
+        mine = [why for st, why in p["drop"] if st["index"] not in requested]
+        extra = []
+        if mine:
+            extra.append("also removed " + ", ".join(mine))
+        if p["tags"] or p["default_audio"] is not None:
+            extra.append("fixed audio tags/default track")
+        saved = max(0, p["size"] - new_size)
+        db.x("INSERT INTO strips (ts, app, item_id, slot_id, path, recycle_path, removed, saved_bytes, status, file_id) "
+             "VALUES (?,?,?,?,?,?,?,?, 'done', ?)",
+             (now(), app, item_id, sid, local, dest, json.dumps([r for _, r in p["drop"]]), saved, file_id))
+        if slot and (mine or p["tags"]):
+            db.x("UPDATE slots SET strip_state='done', strip_file_id=? WHERE app=? AND slot_id=?", (file_id, app, sid))
+        done_with("stripped", f"Removed subtitles for Subarr: {', '.join(theirs)}",
+                  f"{name}." + (" " + "; ".join(extra).capitalize() + "." if extra else "") +
+                  f" One remux, nothing re-encoded. Original kept {int(settings.get('recycle_days') or 7)} days.")
+        try:
+            if item_id:
+                arr.client(app).rescan(item_id)
+        except arr.ArrError as e:
+            log.warning("rescan failed: %s", e)
+        plex.refresh(req["path"])
+        if item_id:
+            self._refresh_item(app, item_id)
 
     def job_restore(self, strip_id):
         r = db.q1("SELECT * FROM strips WHERE id=?", (strip_id,))

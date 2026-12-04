@@ -107,6 +107,9 @@ class Sonarr(ArrClient):
     def history(self, sid):
         return self.get("/history/series", seriesId=sid) or []
 
+    def file(self, file_id):
+        return self.get(f"/episodefile/{int(file_id)}")
+
     def delete_file(self, file_id):
         return self.delete(f"/episodefile/{file_id}")
 
@@ -134,6 +137,9 @@ class Radarr(ArrClient):
 
     def history(self, mid):
         return self.get("/history/movie", movieId=mid) or []
+
+    def file(self, file_id):
+        return self.get(f"/moviefile/{int(file_id)}")
 
     def delete_file(self, file_id):
         return self.delete(f"/moviefile/{file_id}")

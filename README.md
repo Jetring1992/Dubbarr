@@ -131,6 +131,7 @@ Python 3.12 + FastAPI + SQLite. Background work runs on a single worker thread, 
 - **Each shows the other's status** on episode pages ("Subs: In sync" here, "Dub: English ✓" there) with a link across.
 - **Subarr uses what Dubbarr heard.** When Dubbarr's Whisper finds that a track tagged Japanese is really English (or an untagged track's language), Subarr checks and generates subtitles against the right track.
 - **No dub? Subtitles first.** Files without audio in your language rely on their subtitles, so Subarr looks after those first.
+- **Subarr decides which subtitles stay.** When Subarr is connected, Subarr decides which subtitles are kept; Dubbarr does the remux for both. With Subarr's subtitle clean-up on, Dubbarr keeps the subtitle languages Subarr chose when it strips, and removes the subtitle tracks Subarr asks it to in the same remux, so a file is rebuilt once. If Subarr can't be reached, Dubbarr's own settings apply.
 - **They take turns.** Both can rewrite a video (Dubbarr strips tracks, Subarr removes a bad embedded subtitle), so each asks the other first and waits if it's busy with that file.
 - **Files Dubbarr is replacing** are skipped by Subarr until the new file arrives.
 

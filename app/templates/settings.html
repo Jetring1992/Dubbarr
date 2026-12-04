@@ -54,8 +54,13 @@
       <span class="t"><span>Leave specials (season 0) unmonitored by default</span><small>Specials are often Japanese-only extras. You can still turn them on per show with the season bookmark.</small></span></label>
     <label class="row"><span class="toggle"><input type="checkbox" name="strip_default" {{ 'checked' if s.strip_default }}><span></span></span>
       <span class="t"><span>Strip tracks for items no filter covers</span><small>Usually leave this off and turn stripping on per filter.</small></span></label>
+    {% if subs_ctrl %}
+    <label class="row" title="Subarr decides which subtitles are kept; Dubbarr does the remux for both."><span class="toggle"><input type="checkbox" checked disabled><span></span></span>
+      <span class="t"><span>Strip subtitles</span><small>Controlled by Subarr: {{ subs_ctrl }}. Change it in Subarr (subtitle clean-up); Dubbarr does the remux for both. Untagged subtitles are always kept.</small></span></label>
+    {% else %}
     <label class="row"><span class="toggle"><input type="checkbox" name="strip_subtitles" {{ 'checked' if s.strip_subtitles }}><span></span></span>
-      <span class="t"><span>Strip subtitles too</span><small>Subtitles in your primary/secondary languages and untagged subtitles are always kept.</small></span></label>
+      <span class="t"><span>Strip subtitles too</span><small>Subtitles in your primary/secondary languages and untagged subtitles are always kept.{% if subarr_connected %} Connect a Subarr with subtitle clean-up (0.12+) to let it decide.{% endif %}</small></span></label>
+    {% endif %}
     <label class="row"><span class="toggle"><input type="checkbox" name="set_default_track" {{ 'checked' if s.set_default_track }}><span></span></span>
       <span class="t"><span>Make the primary-language audio the default track</span><small>So Plex starts in English instead of Japanese.</small></span></label>
     <label class="row"><span class="toggle"><input type="checkbox" name="strip_skip_hardlinks" {{ 'checked' if s.strip_skip_hardlinks }}><span></span></span>

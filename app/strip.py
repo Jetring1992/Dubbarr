@@ -5,6 +5,8 @@ Rules:
   * Keeps primary + secondary audio and subtitles; video, chapters, fonts/attachments are always kept.
   * An untagged audio track is removed only when Whisper is confident it's a language you don't keep.
   * Untagged subtitles are kept. Forced subtitles are kept when their language is kept or unknown.
+  * When Subarr is connected, Subarr decides which SUBTITLE languages are kept (its subtitle policy); Dubbarr
+    does the remux for both. If Subarr can't be asked, Dubbarr's own settings apply.
   * Never removes the last audio track. The new file is verified before it replaces the original,
     and the original is moved to a .dubbarr-recycle folder next to it for N days.
 """
@@ -15,7 +17,7 @@ import shutil
 import subprocess
 import time
 
-from . import lang, languages, settings
+from . import lang, languages, peer, settings
 
 log = logging.getLogger("dubbarr.strip")
 RECYCLE = ".dubbarr-recycle"
@@ -53,13 +55,43 @@ def probe_all(path):
     return streams, float(fmt.get("duration") or 0), int(fmt.get("size") or 0)
 
 
-def plan(path, primary, keep, use_whisper=True):
-    """Decide what to keep. Returns dict(keep, drop, tags, default_audio, changes, notes)."""
+def subs_policy():
+    """Subarr's subtitle policy, or None (not connected, unreachable, too old): then Dubbarr's settings apply.
+    Never raises: a Subarr outage must not block or fail a strip."""
+    try:
+        pol = peer.subs_policy()
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(pol, dict) or "keep_all" not in pol:
+        return None
+    langs = {languages.canonical(x) for x in (pol.get("languages") or []) if languages.canonical(x)}
+    return {"keep_all": bool(pol.get("keep_all")), "languages": langs}
+
+
+def _keep_sub(s, keep, strip_subs, policy):
+    """Is this subtitle track kept? Returns (kept, reason-if-dropped)."""
+    code = s["lang"]
+    if not code:
+        return True, ""  # untagged subtitles: always kept
+    if policy is not None:  # Subarr's choice wins for subtitles
+        if policy["keep_all"] or code in policy["languages"]:
+            return True, ""
+        return False, f"{languages.name(code)} subtitles{' (forced)' if s['forced'] else ''} (Subarr)"
+    if not strip_subs or code in keep:
+        return True, ""
+    return False, f"{languages.name(code)} subtitles{' (forced)' if s['forced'] else ''}"
+
+
+def plan(path, primary, keep, use_whisper=True, requested=None):
+    """Decide what to keep. Returns dict(keep, drop, tags, default_audio, changes, notes).
+    requested: {stream index: why} subtitle tracks Subarr asked to remove (merged in, so it's one remux)."""
     streams, duration, size = probe_all(path)
     keep = set(keep)
+    requested = requested or {}
     threshold = float(settings.get("whisper_threshold") or 0.7)
     whisper_ok = use_whisper and settings.get("whisper_enabled") and lang.whisper_available()
     strip_subs = bool(settings.get("strip_subtitles"))
+    policy = subs_policy()
     kept, dropped, tags, notes = [], [], {}, []
 
     for s in streams:
@@ -86,11 +118,14 @@ def plan(path, primary, keep, use_whisper=True):
             else:
                 dropped.append((s, f"{languages.name(code)} audio"))
         elif t == "subtitle":
-            code = s["lang"]
-            if not strip_subs or not code or code in keep:
+            if s["index"] in requested:
+                dropped.append((s, requested[s["index"]]))
+                continue
+            ok, why = _keep_sub(s, keep, strip_subs, policy)
+            if ok:
                 kept.append(s)
             else:
-                dropped.append((s, f"{languages.name(code)} subtitles{' (forced)' if s['forced'] else ''}"))
+                dropped.append((s, why))
         else:  # video, attachment (fonts), data
             kept.append(s)
 
@@ -109,7 +144,42 @@ def plan(path, primary, keep, use_whisper=True):
 
     changes = bool(dropped or tags or default_audio is not None)
     return {"streams": streams, "keep": kept, "drop": dropped, "tags": tags, "default_audio": default_audio,
-            "changes": changes, "notes": notes, "duration": duration, "size": size}
+            "changes": changes, "notes": notes, "duration": duration, "size": size, "policy": policy}
+
+
+def plan_subs_only(path, requested):
+    """Only remove the subtitle tracks Subarr asked for (a file Dubbarr wouldn't otherwise touch)."""
+    streams, duration, size = probe_all(path)
+    kept, dropped = [], []
+    for s in streams:
+        if s["type"] == "subtitle" and s["index"] in requested:
+            dropped.append((s, requested[s["index"]]))
+        else:
+            kept.append(s)
+    return {"streams": streams, "keep": kept, "drop": dropped, "tags": {}, "default_audio": None,
+            "changes": bool(dropped), "notes": [], "duration": duration, "size": size, "policy": None}
+
+
+def match_requested(streams, tracks):
+    """Line Subarr's requested tracks up with this file's subtitle streams: same subtitle index AND the same
+    codec, title and language. Returns ({stream index: why}, [requests that no longer match])."""
+    subs = [s for s in streams if s["type"] == "subtitle"]
+    found, stale = {}, []
+    for t in tracks or []:
+        try:
+            n = int(t.get("n"))
+        except (TypeError, ValueError):
+            stale.append(t)
+            continue
+        s = next((x for x in subs if x["type_index"] == n), None)
+        want_lang = languages.canonical(t.get("lang") or "")
+        if (s is None or (s["codec"] or "") != (t.get("codec") or "")
+                or (s["title"] or "") != (t.get("title") or "")
+                or (want_lang and s["lang"] and s["lang"] != want_lang)):
+            stale.append(t)
+            continue
+        found[s["index"]] = (t.get("why") or f"{languages.name(s['lang']) or 'untagged'} subtitles").strip()
+    return found, stale
 
 
 def describe(p):
@@ -159,7 +229,8 @@ def remux(path, p):
     return tmp
 
 
-def verify(tmp, p):
+def verify(tmp, p, tolerance=None):
+    """tolerance: allowed change in length in seconds (default: 2 s or 0.5 %, whichever is more)."""
     streams, duration, size = probe_all(tmp)
     want = {}
     for s in p["keep"]:
@@ -170,7 +241,8 @@ def verify(tmp, p):
     for t in ("video", "audio", "subtitle"):
         if got.get(t, 0) != want.get(t, 0):
             raise StripError(f"check failed: expected {want.get(t, 0)} {t} tracks, got {got.get(t, 0)}")
-    if p["duration"] and abs(duration - p["duration"]) > max(2.0, p["duration"] * 0.005):
+    tol = tolerance if tolerance is not None else max(2.0, p["duration"] * 0.005)
+    if p["duration"] and abs(duration - p["duration"]) > tol:
         raise StripError(f"check failed: length changed ({p['duration']:.0f}s → {duration:.0f}s)")
     if size <= 0:
         raise StripError("check failed: empty file")
