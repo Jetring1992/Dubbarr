@@ -165,6 +165,7 @@ def render(request, name, **ctx):
         "csrf": cookie,
         "dry_run": settings.get("dry_run"),
         "apps": {a: arr.client(a).configured for a in ("sonarr", "radarr")},
+        "subarr_on": peer.configured(),
         "next_scan": engine.next_full_scan,
         "busy": engine.current is not None or engine.queue_size() > 0, "paused": engine.paused,
         "queued": engine.queue_size() + (1 if engine.current is not None else 0),
