@@ -4,6 +4,7 @@ Everything runs on one background worker thread so Sonarr/Radarr never get
 hammered and actions never race each other.
 """
 import collections
+import itertools
 import json
 import logging
 import os
@@ -76,8 +77,12 @@ def _rejection_ok(text):
 RESTORE_WAIT = 12  # x 5 s
 
 
-class Stopped(Exception):
-    """Raised inside a job when Stop is clicked on the Tasks page."""
+Cancelled = lang.Cancelled
+Stopped = Cancelled  # older name
+
+
+def _season_txt(season):
+    return "" if season is None else (" Specials" if season == 0 else f" Season {season}")
 
 
 def _in_flight(app, item_id):
@@ -160,114 +165,185 @@ def item_title(app, item_id):
 
 
 class Engine:
+    # Lanes, in the order they run. "Your clicks" always run, even while paused.
+    LANES = ("urgent", "sync", "checks", "whisper")
+    URGENT = ("try", "whisper_check", "restore_original", "force_search", "force_season", "manual_grab",
+              "check_queue", "reset", "accept", "stop_waiting", "restore")
+    SYNC = ("full_scan", "sync", "sync_item", "survey_all", "survey", "scan_item")
+    WHISPER = ("probe_item",)  # Check languages / Check unknown: Whisper on untagged tracks, the slow part
+    QUEUED_MARK = ("try", "strip")  # jobs that show "Queued" on their episode until they run (or are cancelled)
+
     def __init__(self):
-        self.jobs = queue.Queue()
-        self.urgent = queue.Queue()
-        self.progress = None      # what the current job is doing right now, for the Tasks page
-        self.started = None
-        self._stop = False
-        self.paused = False       # Pause: background work waits; your clicks (Try again, searches…) still run
+        self.lanes = {n: collections.deque() for n in self.LANES}  # of (id, job)
+        self._ids = itertools.count(1)
         self.pending = set()
         self.pending_lock = threading.Lock()
-        self.actions = collections.deque()
+        self.progress = None      # what the current job is doing right now, for the Tasks page
         self.current = None
+        self.current_since = None
+        self.stopping = False
+        self.paused = False       # Pause: background work waits; your clicks (Try again, searches…) still run
+        self.actions = collections.deque()
         self.started = False
         self.last_full_scan = 0
         self.next_full_scan = 0
+        lang.CHECKPOINT = self.checkpoint
 
     # ------------------------------------------------------------- queue
     def start(self):
         if self.started:
             return
         self.started = True
+        try:  # nothing survives a restart in the queue: nothing is "queued" either
+            db.x("UPDATE slots SET queued=NULL WHERE queued IS NOT NULL")
+        except Exception:  # noqa: BLE001
+            pass
         threading.Thread(target=self._worker, daemon=True, name="dubbarr-worker").start()
         threading.Thread(target=self._scheduler, daemon=True, name="dubbarr-scheduler").start()
 
-    URGENT = ("try", "whisper_check", "restore_original", "force_search", "force_season", "manual_grab", "check_queue", "reset", "accept", "stop_waiting", "restore")
+    def lane_of(self, job):
+        k = job[0]
+        return ("urgent" if k in self.URGENT else "sync" if k in self.SYNC else
+                "whisper" if k in self.WHISPER else "checks")
 
     def enqueue(self, *job):
         with self.pending_lock:
             if job in self.pending:
                 return False
             self.pending.add(job)
-        # Replacements and queue checks jump ahead of long scans so a stuck download isn't left waiting for hours.
-        (self.urgent if job[0] in self.URGENT else self.jobs).put(job)
+            # your clicks, replacements and queue checks go ahead of long scans
+            self.lanes[self.lane_of(job)].append((next(self._ids), job))
+        if job[0] in self.QUEUED_MARK and len(job) > 2:
+            db.x("UPDATE slots SET queued=? WHERE app=? AND slot_id=? AND status!='replacing'", (job[0], job[1], job[2]))
         return True
+
+    def take(self, gates=None):
+        """The next job whose lane may run now (None if none): your clicks first, then scans, checks, Whisper.
+        Paused: only your clicks. (Dubbarr has no hours window, so outside pause every lane is open.)"""
+        gates = gates or {"urgent": True, "sync": not self.paused, "checks": not self.paused,
+                          "whisper": not self.paused}
+        with self.pending_lock:
+            for name in self.LANES:
+                if gates.get(name) and self.lanes[name]:
+                    _, job = self.lanes[name].popleft()
+                    self.pending.discard(job)
+                    return job
+        return None
 
     def _next_job(self):
         while True:
-            try:
-                return self.urgent.get_nowait()
-            except queue.Empty:
-                pass
-            if self.paused:
-                time.sleep(1)
-                continue
-            try:
-                return self.jobs.get(timeout=1)
-            except queue.Empty:
-                continue
+            job = self.take()
+            if job is not None:
+                return job
+            time.sleep(0.5)
 
     def queue_size(self):
-        return self.jobs.qsize() + self.urgent.qsize()
+        with self.pending_lock:
+            return sum(len(d) for d in self.lanes.values())
 
     def _worker(self):
         while True:
-            job = self._next_job()
-            with self.pending_lock:
-                self.pending.discard(job)
-            self.current, self.started, self.progress, self._stop = job, now(), None, False
-            try:
-                getattr(self, "job_" + job[0])(*job[1:])
-            except Stopped:
-                db.log("info", "Stopped", f"{self.describe(job)} was stopped"
-                       + (f" after {self.progress['done']} of {self.progress['total']}" if self.progress and
-                          self.progress.get("total") else "") + ".")
-            except arr.ArrError as e:
-                db.log("error", "Sonarr/Radarr error", str(e))
-                log.warning("%s: %s", job, e)
-            except Exception as e:  # noqa: BLE001 - never let the worker die
-                log.exception("job %s failed", job)
-                db.log("error", "Internal error", f"{job[0]}: {e.__class__.__name__}: {e}")
-            finally:
-                self.current, self.progress, self.started = None, None, None
+            self.run_job(self._next_job())
 
-    # ---- what's going on (Tasks page) ----
+    def run_job(self, job):
+        self.current, self.current_since, self.progress, self.stopping = job, now(), None, False
+        self._clear_mark(job)
+        try:
+            getattr(self, "job_" + job[0])(*job[1:])
+        except lang.Cancelled:
+            self.undo_queued_status(job)
+            db.log("info", "Stopped by you", f"{self.describe(job)}"
+                   + (f" (after {self.progress['done']} of {self.progress['total']})" if self.progress and
+                      self.progress.get("total") else "") + ". Anything it had already finished is kept.")
+        except arr.ArrError as e:
+            db.log("error", "Sonarr/Radarr error", str(e))
+            log.warning("%s: %s", job, e)
+        except Exception as e:  # noqa: BLE001 - never let the worker die
+            log.exception("job %s failed", job)
+            db.log("error", "Internal error", f"{job[0]}: {e.__class__.__name__}: {e}")
+        finally:
+            self.current, self.progress, self.current_since, self.stopping = None, None, None, False
+
+    # ---- the Tasks page: see, stop, cancel, run next ----
 
     def step(self, text, done=None, total=None):
-        """Long jobs call this as they go: shows progress, and is where a Stop takes effect."""
+        """Long jobs call this as they go: shows progress, and is where Stop and Pause take effect."""
         self.progress = {"text": text, "done": done, "total": total, "at": now()}
-        if self._stop:
-            raise Stopped()
+        self.checkpoint()
         # paused: background work (not something you clicked) waits here until Resume, between files
-        while self.paused and self.current and self.current[0] not in self.URGENT:
+        while self.paused and self.current and self.lane_of(self.current) != "urgent":
             time.sleep(1)
-            if self._stop:
-                raise Stopped()
+            self.checkpoint()
         self.progress["at"] = now()
 
+    def checkpoint(self):
+        if self.stopping:
+            raise Cancelled()
+
     def stop_current(self):
-        if self.current:
-            self._stop = True
-        return bool(self.current)
+        """Stop the running task at its next step; a running Whisper is killed right away."""
+        if self.current is None:
+            return False
+        self.stopping = True
+        lang.backend.cancel()
+        return True
+
+    def snapshot(self, limit=200):
+        """[(lane, [(id, job), ...first `limit`], total)] in the order they'll run."""
+        with self.pending_lock:
+            return [(n, list(itertools.islice(self.lanes[n], limit)), len(self.lanes[n])) for n in self.LANES]
+
+    def kinds(self, lane):
+        with self.pending_lock:
+            return collections.Counter(job[0] for _, job in self.lanes[lane])
+
+    def cancel(self, ids=None, lane=None, kind=None):
+        """Drop waiting jobs: by id, or every job of a kind (in a lane), or a whole lane, or everything."""
+        ids = set(ids or [])
+        dropped = []
+        with self.pending_lock:
+            for name in self.LANES:
+                if lane and name != lane:
+                    continue
+                keep = collections.deque()
+                for jid, job in self.lanes[name]:
+                    hit = jid in ids if ids else (kind is None or job[0] == kind)
+                    (dropped if hit else keep).append((jid, job))
+                self.lanes[name] = keep
+            for _, job in dropped:
+                self.pending.discard(job)
+        for _, job in dropped:
+            self.undo_queued_status(job)
+        return len(dropped)
+
+    def run_next(self, jid):
+        """Move a waiting job to the very front: it runs next, even while paused."""
+        with self.pending_lock:
+            for name in self.LANES:
+                for entry in self.lanes[name]:
+                    if entry[0] == jid:
+                        self.lanes[name].remove(entry)
+                        self.lanes["urgent"].appendleft(entry)
+                        return True
+        return False
 
     def clear_queue(self):
         """Drop everything waiting (not the job running now). Scheduled work comes back on its own."""
-        n = 0
-        for qu in (self.jobs, self.urgent):
-            while True:
-                try:
-                    qu.get_nowait()
-                    n += 1
-                except queue.Empty:
-                    break
-        with self.pending_lock:
-            self.pending.clear()
-        return n
+        return self.cancel()
 
     def queued(self):
-        with self.pending_lock:
-            return list(self.urgent.queue) + list(self.jobs.queue)
+        return [job for _, jobs, _ in self.snapshot(10 ** 9) for _, job in jobs]
+
+    def _clear_mark(self, job):
+        if job[0] in self.QUEUED_MARK and len(job) > 2:
+            db.x("UPDATE slots SET queued=NULL WHERE app=? AND slot_id=?", (job[1], job[2]))
+
+    def undo_queued_status(self, job):
+        """A cancelled or stopped job: the episode goes back to showing what it was before it was queued.
+        A cancelled Subarr subtitle request is dropped (Subarr does it itself next time)."""
+        self._clear_mark(job)
+        if job[0] == "peer_strip" and len(job) > 2:
+            db.x("DELETE FROM peer_strip WHERE app=? AND file_id=?", (job[1], job[2]))
 
     def describe(self, job):
         name, args = job[0], job[1:]
@@ -285,8 +361,10 @@ class Engine:
         return {
             "full_scan": lambda: "Full scan", "sync": lambda: f"Syncing {args[0].title()}",
             "sync_item": lambda: f"Syncing {title()}", "survey_all": lambda: "Reading languages of unmonitored shows",
-            "survey": lambda: f"Reading languages: {title()}", "scan_item": lambda: f"Checking {title()}",
-            "probe_item": lambda: f"Check languages: {title()}", "whisper_check": lambda: f"Whisper check: {title()}",
+            "survey": lambda: f"Reading languages: {title()}",
+            "scan_item": lambda: f"Checking {title()}{_season_txt(args[4] if len(args) > 4 else None)}",
+            "probe_item": lambda: f"Check languages: {title()}{_season_txt(args[2] if len(args) > 2 else None)}",
+            "whisper_check": lambda: f"Whisper check: {title()}",
             "try": lambda: f"Try again: {slot_name()}", "strip": lambda: f"Stripping tracks: {slot_name()}",
             "force_search": lambda: f"Search: {title()}", "force_season": lambda: f"Season search: {title()}",
             "manual_grab": lambda: f"Interactive grab: {title()}", "check_queue": lambda: "Checking Sonarr/Radarr queue",
@@ -366,7 +444,7 @@ class Engine:
         if failed:
             db.log("error", f"Couldn't read languages for {failed} show(s)", "Sonarr didn't answer for them; retrying next scan.")
 
-    def job_probe_item(self, app, item_id):
+    def job_probe_item(self, app, item_id, season=None):
         """Read-only: open the files Sonarr says lack the primary language and check them with ffprobe (and Whisper
         for untagged tracks). Nothing is changed; results only correct what Dubbarr shows."""
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
@@ -374,9 +452,12 @@ class Engine:
             return
         flags = filters.item_flags(item)
         files = arr.client(app).files(item_id)
+        if season is not None:
+            files = [f for f in files if f.get("seasonNumber") == season]
         checked = found = 0
         for n, f in enumerate(files):
-            self.step(f"Check languages: {item['title']}", n, len(files))
+            self.step(f"Check languages: {item['title']}" + ("" if season is None else
+                      f" {'Specials' if season == 0 else f'Season {season}'}"), n, len(files))
             if not episode_monitored(item, f.get("seasonNumber")):
                 continue
             a, _ = _file_langs(f)
@@ -571,7 +652,8 @@ class Engine:
         elif item:
             self.job_survey(app, item_id)
 
-    def job_scan_item(self, app, item_id, force=False, quiet=False):
+    def job_scan_item(self, app, item_id, force=False, quiet=False, season=None):
+        """season: Check all on one season: only its files are re-checked (everything else is left as it is)."""
         c = arr.client(app)
         item = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
         if not item:
@@ -598,16 +680,20 @@ class Engine:
             for f in files[:1]:
                 current[item_id] = (f, [])
 
-        for n, (slot_id, (f, feps)) in enumerate(list(current.items())):
+        todo = [(sid, ff) for sid, ff in current.items()
+                if season is None or (ff[1][0].get("seasonNumber") if ff[1] else ff[0].get("seasonNumber")) == season]
+        where = item["title"] + ("" if season is None else f" {'Specials' if season == 0 else f'Season {season}'}")
+        for n, (slot_id, (f, feps)) in enumerate(todo):
             if force:  # a full scan shows its own overall progress
-                self.step(f"Checking {item['title']}", n, len(current))
+                self.step(f"Checking {where}", n, len(todo))
             excluded = app == "sonarr" and not episode_monitored(
                 item, feps[0].get("seasonNumber") if feps else f.get("seasonNumber"), [e["id"] for e in feps])
             self._check_file(app, item, slot_id, f, feps, flags, force, excluded)
         if force and not quiet:
-            rows = db.q("SELECT status FROM slots WHERE app=? AND item_id=?", (app, item_id))
+            rows = db.q("SELECT status FROM slots WHERE app=? AND item_id=?" + ("" if season is None else " AND season=?"),
+                        (app, item_id) + (() if season is None else (season,)))
             cnt = collections.Counter(r["status"] for r in rows)
-            db.log("info", f"Re-checked {item['title']}",
+            db.log("info", f"Re-checked {where}",
                    f"{len(rows)} files: {cnt.get('ok', 0)} with {flags['lang_name']}, {cnt.get('missing', 0)} missing, "
                    f"{cnt.get('waiting', 0)} waiting for dub, {cnt.get('review', 0)} need review.", app, item_id)
 

@@ -26,6 +26,7 @@ English is the default required ("primary") language; any of 30 languages can be
 - **[Plex](Plex)** — optional Plex refreshes
 - **[Troubleshooting](Troubleshooting)** — common problems and fixes
 - **[FAQ](FAQ)**
+- **[API](API)** — endpoints for scripts, including `/api/tasks`
 
 ## Getting help
 

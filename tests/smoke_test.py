@@ -23,6 +23,8 @@ time.sleep(1.5)
 from app import db, settings  # noqa: E402
 from app.engine import engine  # noqa: E402
 from app import engine as engine_mod  # noqa: E402
+from app import lang as _lang0  # noqa: E402
+REAL_WHISPER_DETECT = _lang0.whisper_detect
 from app.main import app  # noqa: E402
 
 ok = True
@@ -608,32 +610,128 @@ with TestClient(app, base_url="http://localhost") as c:
     best, conf, _ = lang._combine([mk(.5, .45), mk(.45, .5), mk(.5, .45)], [])
     check(conf < 0.7, "clips that genuinely disagree stay unsure")
 
-    # ---- Tasks: see what's running, stop it, clear the queue
+    # ---- season header buttons (like Subarr's)
+    page = c.get("/item/sonarr/1").text
+    check("/api/items/check-season" in page and "Check with Whisper (" in page and "Every file (" in page,
+          "season headers have Check all and a Check with Whisper menu")
+    engine.cancel()
+    r = c.post("/api/items/check-season", headers=h, json={"app": "sonarr", "item_id": 1, "season": 1})
+    check(r.status_code == 200 and any(j[0] == "scan_item" and j[-1] == 1 for j in engine.queued()),
+          "Check all on a monitored season re-checks that season")
+    engine.cancel()
+    before = {r_["slot_id"]: r_["last_scan"] for r_ in db.q("SELECT slot_id, last_scan FROM slots WHERE item_id=1 AND app='sonarr'")}
+    engine.job_scan_item("sonarr", 1, True, False, 99)
+    after = {r_["slot_id"]: r_["last_scan"] for r_ in db.q("SELECT slot_id, last_scan FROM slots WHERE item_id=1 AND app='sonarr'")}
+    check(all(after.get(k) == v for k, v in before.items() if v) and
+          db.q1("SELECT 1 FROM activity WHERE title='Re-checked Dan Da Dan Season 99'") is not None,
+          "a season's Check all leaves other seasons alone")
+    check(c.post("/api/items/check-season", headers=h, json={"app": "sonarr", "item_id": 424242, "season": 1}).status_code == 404,
+          "Check all on an unknown show: 404")
+
+    # ---- Tasks: see what's running and waiting, stop, cancel, run next
     check(engine.describe(("probe_item", "sonarr", 1)).startswith("Check languages: "), "jobs have readable names")
-    engine.current, engine._stop = ("probe_item", "sonarr", 1), True
-    try:
-        engine.step("x", 1, 2)
-        stopped = False
-    except engine_mod.Stopped:
-        stopped = True
-    engine.current, engine._stop, engine.progress = None, False, None
-    check(stopped, "Stop takes effect at the next step of a long job")
-    real_put = engine.jobs.put
-    engine.jobs.put(("probe_item", "sonarr", 1))
-    engine.jobs.put(("probe_item", "sonarr", 2))
+    engine.cancel()
+    engine.enqueue("probe_item", "sonarr", 1)
+    engine.enqueue("probe_item", "sonarr", 2)
+    engine.enqueue("scan_item", "sonarr", 1, True)
+    engine.enqueue("waiting_checks")
+    engine.enqueue("try", "sonarr", 12, True, True)
     t = c.get("/api/tasks").json()
-    check(t["queued"] >= 2 and any(g["kind"] == "probe_item" for g in t["groups"]), "Tasks lists waiting work grouped")
-    check("Waiting" in c.get("/tasks").text, "Tasks page renders")
-    r = c.post("/api/tasks/clear", headers=h, json={})
-    check(r.status_code == 200 and engine.queue_size() == 0, "Clear queue empties it")
+    lanes = {ln["lane"]: ln for ln in t["lanes"]}
+    check(t["queued"] == 5 and lanes["whisper"]["total"] == 2 and lanes["sync"]["total"] == 1 and
+          lanes["checks"]["total"] == 1 and lanes["urgent"]["total"] == 1 and t["schedule_open"] is True,
+          f"Tasks lists every lane ({ {k: v['total'] for k, v in lanes.items()} })")
+    check(lanes["whisper"]["kinds"] == [{"kind": "probe_item", "name": "Check languages", "n": 2}] and
+          all({"id", "kind", "label"} <= set(j) for j in lanes["whisper"]["jobs"]), "lanes carry job ids, labels and kind chips")
+    check(t["now"] is None and "Nothing waiting in" not in c.get("/tasks").text and "Your clicks" in c.get("/tasks").text,
+          "Tasks page shows the lanes with work")
+    # run next: a whisper-lane job jumps to the very front and runs even while paused
+    last = lanes["whisper"]["jobs"][-1]
+    check(c.post("/api/tasks/next", headers=h, json={"id": last["id"]}).json().get("ok"), "Run next accepted")
+    engine.paused = True
+    check(engine.take() == ("probe_item", "sonarr", 2), "Run next runs next, even while paused")
+    engine.paused = False
+    # cancel one: the episode's "Queued" mark goes and its status is as before
+    db.x("UPDATE slots SET status='missing' WHERE slot_id=12")
+    check(slot(12)["queued"] == "try", "a clicked Try again shows Queued on the episode")
+    tid = next(j["id"] for ln in c.get("/api/tasks").json()["lanes"] for j in ln["jobs"] if j["kind"] == "try")
+    r = c.post("/api/tasks/cancel", headers=h, json={"ids": [tid]})
+    check(r.json().get("cancelled") == 1 and slot(12)["queued"] is None and slot(12)["status"] == "missing",
+          "cancel one: the episode goes back to its status")
+    check(engine.enqueue("try", "sonarr", 12, True, True), "a cancelled job can be queued again")
+    engine.cancel()
+    # cancel by kind, by lane, all
+    for j in (("probe_item", "sonarr", 1), ("probe_item", "sonarr", 2), ("scan_item", "sonarr", 1, True), ("waiting_checks",)):
+        engine.enqueue(*j)
+    check(c.post("/api/tasks/cancel", headers=h, json={"kind": "probe_item"}).json()["cancelled"] == 2 and
+          engine.queue_size() == 2, "cancel by kind")
+    check(c.post("/api/tasks/cancel", headers=h, json={"lane": "sync"}).json()["cancelled"] == 1 and
+          engine.queue_size() == 1, "cancel a lane")
+    engine.enqueue("probe_item", "sonarr", 1)
+    check(c.post("/api/tasks/cancel", headers=h, json={"all": True}).json()["cancelled"] == 2 and engine.queue_size() == 0,
+          "cancel all")
+    engine.enqueue("probe_item", "sonarr", 1)
+    check(c.post("/api/tasks/clear", headers=h, json={}).status_code == 200 and engine.queue_size() == 0,
+          "clear is an alias for cancel all")
+    check(c.post("/api/tasks/cancel", headers=h, json={}).status_code == 400, "cancel needs something to cancel")
+    check("Nothing waiting in: Your clicks, Scans, Checks, Whisper" in c.get("/tasks").text, "empty lanes collapse to one line")
     check("task" in c.get("/api/status").json(), "status reports the current task")
+    # Stop during a task
+    import threading as _th
+    steps = {"n": 0}
+    def _job_loop():
+        for i in range(200):
+            engine.step("Counting", i, 200)
+            steps["n"] = i
+            time.sleep(0.02)
+    engine.job_test_loop = _job_loop
+    th = _th.Thread(target=engine.run_job, args=(("test_loop",),)); th.start()
+    time.sleep(0.3)
+    if os.environ.get("DUBBARR_SNAP"):
+        for j in (("probe_item", "sonarr", 1), ("probe_item", "radarr", 7), ("scan_item", "sonarr", 1, True),
+                  ("waiting_checks",), ("try", "sonarr", 12, True, True)):
+            engine.enqueue(*j)
+        open(os.path.join(os.environ["DUBBARR_SNAP"], "tasks.html"), "w").write(c.get("/tasks").text)
+        engine.cancel()
+    now_ = c.get("/api/tasks").json()["now"]
+    check(now_ and now_["label"] == "Counting" and now_["stopping"] is False, "Running now shows the task")
+    check(c.post("/api/tasks/stop", headers=h, json={}).json().get("ok"), "Stop accepted")
+    th.join(3)
+    check(not th.is_alive() and steps["n"] < 199 and engine.current is None and not engine.stopping and
+          db.q1("SELECT 1 FROM activity WHERE title='Stopped by you'") is not None, "Stop stops a running task")
+    # Stop during a running Whisper: its process is killed, and the next job runs normally
+    os.environ["DUBBARR_FAKE_WHISPER"] = "1"
+    os.environ["DUBBARR_FAKE_WHISPER_DELAY"] = "30"
+    wfile = os.path.join(tempfile.mkdtemp(prefix="dubbarr-w-"), "w.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=300:d=40", "-c:a", "aac", "-y", wfile], check=True)
+    heard = {}
+    def _job_whisper():
+        heard["r"] = REAL_WHISPER_DETECT(wfile, 0, clips=3)
+    engine.job_test_whisper = _job_whisper
+    th = _th.Thread(target=engine.run_job, args=(("test_whisper",),)); th.start()
+    for _ in range(100):
+        if lang.backend.busy:
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)
+    t0 = time.time()
+    engine.stop_current()
+    th.join(5)
+    check(not th.is_alive() and time.time() - t0 < 2.5 and "r" not in heard and not lang.backend.running(),
+          f"Stop kills a running Whisper ({time.time() - t0:.1f}s)")
+    os.environ["DUBBARR_FAKE_WHISPER_DELAY"] = "0"
+    engine.run_job(("test_whisper",))
+    check(heard.get("r", (None,))[0] == "en", f"the next Whisper job runs normally ({heard.get('r')})")
+    lang.backend.stop()
+    os.environ.pop("DUBBARR_FAKE_WHISPER", None)
+    del engine.job_test_loop, engine.job_test_whisper
     # Pause: background work waits, clicks still run
     r = c.post("/api/pause", headers=h, json={"paused": True})
     check(r.status_code == 200 and engine.paused and c.get("/api/status").json().get("paused"), "Pause turns the worker off")
-    engine.urgent.put(("try", "sonarr", 999999))
+    engine.enqueue("try", "sonarr", 999999, True, True)
     check(engine._next_job()[0] == "try", "clicked work still runs while paused")
     import threading as _th
-    engine.current, engine._stop = ("probe_item", "sonarr", 1), False
+    engine.current, engine.stopping = ("probe_item", "sonarr", 1), False
     got = {}
     def _run():
         try:
@@ -697,8 +795,8 @@ with TestClient(app, base_url="http://localhost") as c:
         check(r.status_code == 200, f"page {p} renders")
     check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")
     page = c.get("/item/sonarr/1").text
-    check('data-search=' in page and 'data-isearch=' in page and 'data-search-season=' in page,
-          "episode rows have search + interactive buttons, seasons have a search button")
+    check('data-search=' in page and 'data-isearch=' in page and '/api/items/check-season' in page,
+          "episode rows have search + interactive buttons, seasons have action buttons")
     check("activity" in c.get("/api/status").json(), "status reports activity for live updates")
     # library colour filter sticks across a refresh / coming back from a show
     c.get("/series?lang=red")
@@ -724,7 +822,7 @@ with TestClient(app, base_url="http://localhost") as c:
     check(r.status_code == 200 and engine.queue_size() >= 1, "webhook queues a check")
 
     if os.environ.get("DUBBARR_SNAP"):
-        for name, url in (("posters", "/series?view=posters"), ("table", "/series?view=table"), ("settings", "/settings")):
+        for name, url in (("posters", "/series?view=posters"), ("table", "/series?view=table"), ("settings", "/settings"), ("item", "/item/sonarr/1")):
             open(os.path.join(os.environ["DUBBARR_SNAP"], name + ".html"), "w").write(c.get(url).text)
 
 shutil.rmtree(CFG, ignore_errors=True)

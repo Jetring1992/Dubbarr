@@ -17,7 +17,11 @@ Your colour filter, custom filter and monitored/unmonitored choice are remembere
 
 - **Hero:** poster, details, folder, size, and chips for the primary language (`English · 93/94 files`), secondary languages, monitoring, filters, stripping and auto-replace.
 - **Buttons:** **Re-check files** (monitored) or **Check languages** (unmonitored, read-only), and **Check with Whisper**.
-- **Seasons** collapse like Sonarr's, each with a bookmark (monitor/skip the season) and a **magnifying glass** (season search).
+- **Seasons** collapse like Sonarr's (**Expand all** above them), each with a bookmark (monitor/skip the season) and buttons for that season:
+  - **Check all** — re-check every file in the season (monitored), or read their languages without changing anything (not monitored)
+  - **Try again (N)** — search for your language for the episodes without it or without a file (monitored; keeps the usual limits). On a show you don't monitor: **Search missing (N)**
+  - **Check with Whisper (N) ▾** — listen to the files *without confirmed English*, or to **every file** (also catches a track tagged English that isn't)
+  - **Strip tracks (N)** — when stripping is on: the files that still have tracks you don't keep
 - **Every aired episode** is listed — episodes without a file say *No file*.
 
 ### Buttons on each episode
@@ -41,7 +45,7 @@ Lists the releases from Sonarr/Radarr's indexers with Dubbarr's read of each:
 
 **Grab** deletes the current file (keeping the original if it can) and grabs your pick, even one Dubbarr would skip.
 
-### Season search
+### Search missing (season)
 
 Searches every episode in the season that's missing your language or has no file. Episodes that already have it are left alone.
 

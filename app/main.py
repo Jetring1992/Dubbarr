@@ -18,7 +18,7 @@ from . import arr, auth, db, filters, lang, languages, notify, peer, settings, s
 from . import engine as engine_mod
 from .engine import engine
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -445,7 +445,39 @@ def item_page(request: Request, app_name: str, item_id: int):
                                                         languages.name(kv[0]) if kv[0] else "~"))
     summary = {"files": len(real), "audio": order(audio_count), "subs": order(sub_count)}
     subs_peer = peer.files(app_name, item_id) if peer.configured() else {}
-    return render(request, "item.html", subs_peer=subs_peer, subarr_link=peer.link(f"/item/{app_name}/{item_id}"),
+    # season header buttons (like Subarr's): counts and the episodes each one acts on
+    BAD = ("missing", "review", "waiting", "gave_up")
+    bulk = {}
+    if slots:
+        for season, rows in seasons.items():
+            files = [r for r in rows if r["status"] not in ("ignored", "nofile") and r["file_id"]]
+            eps = lambda rs: [e for r in rs for e in (db.jload(r["episode_ids"], []) or [])]
+            extra = [r for r in files if r["status"] == "ok" and r["strip_state"] != "done" and (
+                any(t.get("kind") in ("other", "whisper_other") for t in (db.jload(r["tracks"], []) or []))
+                or any(c and c not in flags["keep"] for c in (db.jload(r["subs"], []) or [])))]
+            unconf = [r for r in files if r["status"] in BAD]
+            bulk[season] = {"files": len(files),
+                            "search": sum(1 for r in rows if r["status"] in BAD + ("nofile",)),
+                            "tries": [r["slot_id"] for r in rows if r["status"] in BAD + ("nofile",)],
+                            "unconf": eps(unconf), "unconf_n": len(unconf), "all_eps": eps(files), "all_n": len(files),
+                            "strip": [r["slot_id"] for r in extra]}
+    else:
+        for r in preview:
+            g = bulk.setdefault(r["season"], {"files": 0, "search": 0, "tries": [], "unconf": [], "all_eps": [],
+                                              "strip": [], "unconf_n": 0, "all_n": 0})
+            if not r.get("mon"):
+                continue
+            if r.get("nofile"):
+                g["search"] += 1
+                continue
+            g["files"] += 1
+            g["all_n"] += 1
+            g["all_eps"] += list(r.get("ep_ids") or [])
+            if not r["has_primary"]:
+                g["search"] += 1
+                g["unconf_n"] += 1
+                g["unconf"] += list(r.get("ep_ids") or [])
+    return render(request, "item.html", bulk=bulk, subs_peer=subs_peer, subarr_link=peer.link(f"/item/{app_name}/{item_id}"),
                   preview=preview, preview_error=preview_error, summary=summary, kept=kept, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
                   app_name=app_name, strips=strips, strips_by_file=strips_by_file, recycle_days=settings.get("recycle_days"))
 
@@ -555,24 +587,50 @@ def _task_now():
     if not job:
         return None
     pr = engine.progress or {}
-    return {"text": pr.get("text") or engine.describe(job), "done": pr.get("done"), "total": pr.get("total"),
-            "running_for": int(time.time() - (engine.started or time.time())),
+    label = pr.get("text") or engine.describe(job)
+    ran = int(time.time() - (engine.current_since or time.time()))
+    return {"label": label, "for": ran, "stopping": engine.stopping,
+            # Dubbarr's progress bar
+            "text": label, "done": pr.get("done"), "total": pr.get("total"), "running_for": ran,
             "since_update": int(time.time() - pr["at"]) if pr.get("at") else None}
+
+
+LANE_INFO = {
+    "urgent": ("Your clicks", "Try again, searches, Whisper checks, restores. Run first, even while paused."),
+    "sync": ("Scans", "Syncing with Sonarr/Radarr and checking monitored files. Wait while paused."),
+    "checks": ("Checks", "Waiting-for-dub checks, track stripping, Subarr's subtitle removals. Wait while paused."),
+    "whisper": ("Whisper", "Check languages / Check unknown: Whisper on untagged tracks, the slow part. "
+                           "Wait while paused."),
+}
+JOB_NAMES = {
+    "probe_item": "Check languages", "whisper_check": "Whisper check", "scan_item": "Re-check files",
+    "survey": "Read languages", "survey_all": "Read all languages", "try": "Try again", "strip": "Strip tracks",
+    "force_search": "Search", "force_season": "Season search", "manual_grab": "Interactive grab",
+    "check_queue": "Queue check", "sync_item": "Sync", "sync": "Sync library", "full_scan": "Full scan",
+    "restore_original": "Restore original", "restore": "Restore stripped file", "waiting_checks": "Dub checks",
+    "peer_strip": "Subtitles for Subarr", "digest": "Digest", "recycle_cleanup": "Recycle clean-up",
+    "reset": "Reset", "accept": "Mark OK", "stop_waiting": "Stop waiting",
+}
+
+
+def tasks_state():
+    lanes = []
+    for name, jobs, total in engine.snapshot(200):
+        title, note = LANE_INFO[name]
+        kinds = sorted(engine.kinds(name).items(), key=lambda kv: -kv[1])
+        lanes.append({"lane": name, "title": title, "note": note, "total": total,
+                      "jobs": [{"id": jid, "kind": job[0], "label": engine.describe(job)} for jid, job in jobs],
+                      "kinds": [{"kind": k, "name": JOB_NAMES.get(k, k.replace("_", " ").capitalize()), "n": n}
+                                for k, n in kinds]})
+    return {"now": _task_now(), "lanes": lanes, "queued": engine.queue_size(), "paused": engine.paused,
+            # Dubbarr has no hours window: every lane may run whenever it isn't paused
+            "schedule_open": True}
 
 
 @app.get("/api/tasks")
 def api_tasks():
-    """What Dubbarr is doing now and what's waiting, grouped so 200 queued checks read as one line."""
-    waiting = engine.queued()
-    groups = {}
-    for job in waiting:
-        groups.setdefault(job[0], []).append(job)
-    out = []
-    for name, jobs in groups.items():
-        first = [engine.describe(j) for j in jobs[:3]]
-        out.append({"kind": name, "count": len(jobs), "examples": first})
-    out.sort(key=lambda g: -g["count"])
-    return {"now": _task_now(), "queued": len(waiting), "groups": out, "paused": engine.paused}
+    """What's running and what's waiting, lane by lane, in the order it'll run."""
+    return tasks_state()
 
 
 @app.post("/api/pause")
@@ -586,21 +644,36 @@ async def api_pause(request: Request):
     return {"ok": True, "paused": engine.paused}
 
 
-@app.post("/api/tasks/stop")
-def api_tasks_stop():
-    return {"ok": engine.stop_current()}
-
-
-@app.post("/api/tasks/clear")
-def api_tasks_clear():
-    n = engine.clear_queue()
-    db.log("info", "Queue cleared", f"Dropped {n} waiting task(s). Scheduled scans and checks come back on their own.")
-    return {"ok": True, "dropped": n}
+@app.post("/api/tasks/{action}")
+async def api_tasks_action(request: Request, action: str):
+    data = await body(request)
+    if action == "stop":
+        return {"ok": engine.stop_current()}
+    if action in ("cancel", "clear"):
+        if action == "clear":
+            data = {"all": True}
+        ids = [int(i) for i in data.get("ids") or [] if str(i).isdigit()]
+        lane = data.get("lane") if data.get("lane") in engine.LANES else None
+        kind = str(data.get("kind") or "") or None
+        if not ids and not lane and not kind and not data.get("all"):
+            return JSONResponse({"error": "nothing selected"}, 400)
+        n = engine.cancel(ids=ids, lane=lane, kind=kind)
+        if n and len(ids) != 1:
+            db.log("info", "Tasks cancelled", f"Dropped {n} waiting task(s). Scheduled scans and checks come back "
+                   "on their own; anything you clicked needs clicking again.")
+        return {"ok": True, "cancelled": n, "dropped": n}
+    if action == "next":
+        try:
+            jid = int(data.get("id") or 0)
+        except (TypeError, ValueError):
+            jid = 0
+        return {"ok": engine.run_next(jid)}
+    return JSONResponse({"error": "unknown action"}, 400)
 
 
 @app.get("/tasks", response_class=HTMLResponse)
 def page_tasks(request: Request):
-    return render(request, "tasks.html", tasks=api_tasks())
+    return render(request, "tasks.html", tasks=tasks_state(), lane_info=LANE_INFO)
 
 
 @app.get("/api/status")
@@ -637,6 +710,25 @@ async def api_scan_items(request: Request):
         db.x("UPDATE items SET monitored=1, monitor_source=COALESCE(monitor_source,'manual') WHERE app=? AND item_id=?", (a, i))
         engine.enqueue("scan_item", a, i, bool(data.get("force")))
     return {"ok": True, "queued": len(ids)}
+
+
+@app.post("/api/items/check-season")
+async def api_check_season(request: Request):
+    """Check all on a season: re-check its files (monitored) or check their languages read-only (not monitored)."""
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid, season = int(data.get("item_id")), int(data.get("season"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad request"}, 400)
+    item = db.q1("SELECT monitored FROM items WHERE app=? AND item_id=?", (a, iid)) if a else None
+    if not item:
+        return JSONResponse({"error": "unknown item"}, 404)
+    if item["monitored"]:
+        engine.enqueue("scan_item", a, iid, True, False, season)
+    else:
+        engine.enqueue("probe_item", a, iid, season)
+    return {"ok": True}
 
 
 @app.post("/api/scan")

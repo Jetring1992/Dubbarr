@@ -238,3 +238,24 @@ a.topmode{color:inherit;text-decoration:none}
 .topwhat{display:inline-block;max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .busydot{width:9px;height:9px;border-radius:50%;background:#4aa3ff;box-shadow:0 0 0 0 rgba(74,163,255,.6);animation:busypulse 1.6s infinite}
 @keyframes busypulse{0%{box-shadow:0 0 0 0 rgba(74,163,255,.55)}70%{box-shadow:0 0 0 7px rgba(74,163,255,0)}100%{box-shadow:0 0 0 0 rgba(74,163,255,0)}}
+/* Tasks page */
+.trow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.btn.warn{background:#5a2a2a;border-color:#6a3434;color:#ffd7d7}.btn.warn:hover{background:#6e3030}
+.kchips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.kchip{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 10px;border-radius:99px;background:#22262c;border:1px solid var(--line2);font-size:12.5px;color:#cfd4da}
+.kchip b{color:#fff;font-weight:700}
+.kx{border:0;background:transparent;color:var(--muted);font-size:15px;line-height:1;width:20px;height:20px;border-radius:50%;cursor:pointer}
+.kx:hover{background:#5a2a2a;color:#ffd7d7}
+.ttable td{padding:7px 8px;vertical-align:middle}
+.ttable td.num{width:2.5em;color:var(--dim);text-align:right;font-variant-numeric:tabular-nums}
+.ttable td.acts{white-space:nowrap;text-align:right;width:1%}
+.ttable td.acts .btn+.btn{margin-left:6px}
+/* season headers: Subarr-style action buttons */
+.srow-actions{flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px}
+.seasonbar{display:flex;justify-content:flex-end;margin:0 0 -6px}
+.smenu .menu{min-width:260px}
+.smenu .menu button{display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:#cfd4da;font:inherit;font-size:13px;cursor:pointer;line-height:1.35}
+.smenu .menu button:hover{background:#2a2f37}
+.smenu .menu small{color:var(--muted)}
+@media (max-width:700px){.srow summary{flex-wrap:wrap}.srow-actions{width:100%;justify-content:flex-start;margin-left:0}}
+@media (max-width:700px){.smenu .menu{left:0;right:auto;max-width:calc(100vw - 48px)}}

@@ -19,3 +19,4 @@
 - [Plex](Plex)
 - [Troubleshooting](Troubleshooting)
 - [FAQ](FAQ)
+- [API](API)

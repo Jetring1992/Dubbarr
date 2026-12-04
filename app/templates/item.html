@@ -1,6 +1,29 @@
 {% extends "base.html" %}
 {% from "_macros.html" import langs, langs_compact %}
 {% block title %}{{ item.title }}{% endblock %}
+{% macro sacts(g, season, monitored) -%}
+{%- set where = 'Specials' if season == 0 else 'Season ' ~ season -%}
+{%- set body = '{"app":"' ~ app_name ~ '","item_id":' ~ item.item_id ~ ',"season":' ~ season ~ '}' -%}
+<span class="srow-actions">
+  <button class="btn sm" type="button" data-post="/api/items/check-season" data-body='{{ body }}' data-done="Checking {{ where }}" title="{{ 'Re-check every file in ' ~ where if monitored else 'Read the audio of every file in ' ~ where ~ ' (read-only; Whisper for untagged tracks)' }}">Check all</button>
+  {%- if monitored and g.tries %}
+  <button class="btn sm acc" type="button" data-act="try" data-app="{{ app_name }}" data-ids="{{ g.tries|join(',') }}" title="Search for {{ flags.lang_name }} releases for the episodes in {{ where }} without it (or without a file). Keeps the usual limits.">Try again ({{ g.tries|length }})</button>
+  {%- elif g.search %}
+  <button class="btn sm acc" type="button" data-search-season="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="{{ where }}" title="Search {{ flags.lang_name }} releases for the episodes in {{ where }} without it or without a file">Search missing ({{ g.search }})</button>
+  {%- endif %}
+  {%- if g.all_n %}
+  <details class="tbmenu smenu"><summary class="btn sm" title="Listen to the audio with Whisper, whatever the tags say">Check with Whisper ({{ g.unconf_n or g.all_n }}) ▾</summary>
+    <div class="menu">
+      {% if g.unconf_n %}<button type="button" data-whisper="{{ g.unconf|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="the {{ g.unconf_n }} file{{ 's' if g.unconf_n != 1 }} in {{ where }} without confirmed {{ flags.lang_name }}"><b>Without confirmed {{ flags.lang_name }} ({{ g.unconf_n }})</b><br><small>Missing, waiting or unsure</small></button>{% endif %}
+      <button type="button" data-whisper="{{ g.all_eps|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="all {{ g.all_n }} file{{ 's' if g.all_n != 1 }} in {{ where }}"><b>Every file ({{ g.all_n }})</b><br><small>Also catches a track tagged {{ flags.lang_name }} that isn't</small></button>
+    </div>
+  </details>
+  {%- endif %}
+  {%- if monitored and g.strip and flags.strip %}
+  <button class="btn sm" type="button" data-act="strip" data-app="{{ app_name }}" data-ids="{{ g.strip|join(',') }}" title="Remove the audio and subtitle tracks you don't keep (no re-encode; originals kept)">Strip tracks ({{ g.strip|length }})</button>
+  {%- endif %}
+</span>
+{%- endmacro %}
 {% block content %}
 {% set m = item.m %}
 {% set state = item.lang_state or 'none' %}
@@ -67,6 +90,7 @@
 {% endif %}
 {% if preview_error %}<div class="card empty">{{ preview_error }}</div>{% endif %}
 
+{% if app_name == 'sonarr' and ((seasons|length > 1) or (not slots and preview|map(attribute='season')|unique|list|length > 1)) %}<div class="seasonbar"><button type="button" class="btn sm" data-toggle-all="details.srow.season">Expand all</button></div>{% endif %}
 {# ---------------- seasons from Dubbarr's checks (monitored) ---------------- #}
 {% for season, allrows in seasons.items() %}
 {% set rows = allrows|rejectattr('status','in',['ignored','nofile'])|list %}
@@ -75,21 +99,15 @@
 {% set unsure = rows|selectattr('status','in',['review','unscanned'])|list|length %}
 {% set ok = rows|length - bad|length %}
 {% set season_on = (rows|length + nofile) > 0 %}
-{% set tries = bad|selectattr('status','in',['missing','waiting','review'])|map(attribute='slot_id')|join(',') %}
-{% set strippable = rows|selectattr('status','equalto','ok')|rejectattr('strip_state','equalto','done')|map(attribute='slot_id')|join(',') %}
-<details class="srow" {{ 'open' if bad or seasons|length == 1 }}>
+<details class="srow season" {{ 'open' if bad or seasons|length == 1 }}>
   <summary>
     <span class="chev" aria-hidden="true"></span>
     {% if app_name == 'sonarr' %}<button type="button" class="bm {{ 'on' if season_on }}" data-season-mon="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if season_on else 0 }}" aria-label="Monitor this season" title="{{ 'Monitored: click to stop' if season_on else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if season_on else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %}
     <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else 'Season ' ~ season }}{% else %}File{% endif %}</h2>
-    {% if app_name == 'sonarr' and season >= 0 %}<button type="button" class="ico" data-search-season="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="{{ 'Specials' if season == 0 else 'Season ' ~ season }}" title="Search this season: every episode without {{ flags.lang_name }} or without a file" aria-label="Search this season"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>{% endif %}
     {% if rows %}<span class="cnt {{ 'r' if bad|length > unsure else ('y' if unsure else 'g') }}" title="Files with {{ flags.lang_name }} audio">{{ ok }} / {{ rows|length }}</span>
     {% elif not nofile %}<span class="cnt">Not monitored</span>{% endif %}
     {% if nofile %}<span class="sub" style="margin:0">{{ nofile }} without a file</span>{% endif %}
-    <span class="srow-actions">
-      {% if tries %}<button class="btn sm acc" data-act="try" data-app="{{ app_name }}" data-ids="{{ tries }}">Try again ({{ tries.split(',')|length }})</button>{% endif %}
-      {% if strippable and flags.strip %}<button class="btn sm" data-act="strip" data-app="{{ app_name }}" data-ids="{{ strippable }}">Strip season</button>{% endif %}
-    </span>
+    {% if app_name == 'sonarr' and season is not none and season >= 0 %}{{ sacts(bulk.get(season, {}), season, True) }}{% endif %}
   </summary>
   <div class="tablewrap">
   <table>
@@ -102,7 +120,7 @@
         <td class="mono" style="color:var(--muted);white-space:nowrap">{% if app_name == 'sonarr' %}<button type="button" class="bm {{ 'on' if ep_on }}" data-ep-mon="{{ (s.episode_ids|jload)|join(',') }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if ep_on else 0 }}" aria-label="Monitor this episode" title="{{ 'Monitored: click to stop' if ep_on else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if ep_on else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %} {{ s.label }}</td>
         <td style="white-space:nowrap">{% for t in s.tracks|jload %}<span class="trk t-{{ t.kind }}">{{ t.label }}{% if t.whisper %} {{ (t.whisper.conf * 100)|round|int }}%{% endif %}</span>{% else %}<span style="color:var(--dim)">—</span>{% endfor %}</td>
         <td style="white-space:nowrap">{{ langs_compact(s.subs|jload, flags.primary, flags.secondary, 'none') }}</td>
-        <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>
+        <td><span class="badge b-{{ st[1] }}">{{ st[0].format(flags.lang_name) }}{% if s.status == 'replacing' %} · try {{ s.attempts }}{% endif %}</span>{% if s.queued %} <a class="badge b-rep" href="/tasks" title="Waiting on the Tasks page">Queued: {{ {'try': 'Try again', 'strip': 'Strip tracks'}.get(s.queued, s.queued) }}</a>{% endif %}
           <div class="sub">{{ s.detail or '' }}</div>
           {% if s.status == 'waiting' and s.next_check %}<div class="sub">Next check {{ s.next_check|ago }} · waiting {{ s.waiting_since|ago|replace(' ago','') }}</div>{% endif %}</td>
         <td class="mono" style="color:var(--dim);max-width:320px;overflow-wrap:anywhere">{{ s.release or '' }}
@@ -133,15 +151,15 @@
 {% set missing = rows|rejectattr('has_primary')|list|length %}
 {% set nofile = allrows|selectattr('nofile')|list|length %}
 {% set season_on = allrows|selectattr('mon')|list|length > 0 %}
-<details class="srow" {{ 'open' if pseasons|length == 1 }}>
+<details class="srow season" {{ 'open' if pseasons|length == 1 }}>
   <summary>
     <span class="chev" aria-hidden="true"></span>
     {% if app_name == 'sonarr' and season >= 0 %}<button type="button" class="bm {{ 'on' if season_on }}" data-season-mon="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-on="{{ 1 if season_on else 0 }}" aria-label="Monitor this season" title="{{ 'Monitored: click to stop' if season_on else 'Not monitored: click to monitor' }}"><svg width="16" height="20" viewBox="0 0 24 28" fill="{{ 'currentColor' if season_on else 'none' }}" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h16v22l-8-6-8 6z"/></svg></button>{% endif %}
     <h2>{% if app_name == 'sonarr' %}{{ 'Specials' if season == 0 else ('Unmatched files' if season < 0 else 'Season ' ~ season) }}{% else %}File{% endif %}</h2>
-    {% if app_name == 'sonarr' and season >= 0 %}<button type="button" class="ico" data-search-season="{{ season }}" data-app="{{ app_name }}" data-item="{{ item.item_id }}" data-label="{{ 'Specials' if season == 0 else 'Season ' ~ season }}" title="Search this season: every episode without {{ flags.lang_name }} or without a file" aria-label="Search this season"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>{% endif %}
     {% if rows %}<span class="cnt {{ 'r' if missing else 'g' }}" title="Files with {{ flags.lang_name }} audio">{{ rows|length - missing }} / {{ rows|length }}</span>
     {% elif not nofile %}<span class="cnt">Not monitored</span>{% endif %}
     {% if nofile %}<span class="sub" style="margin:0">{{ nofile }} without a file</span>{% endif %}
+    {% if app_name == 'sonarr' and season is not none and season >= 0 %}{{ sacts(bulk.get(season, {}), season, False) }}{% endif %}
   </summary>
   <div class="tablewrap">
   <table>

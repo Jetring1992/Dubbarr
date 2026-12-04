@@ -94,23 +94,95 @@ def duration(path):
 
 # ---------------------------------------------------------------- whisper
 
-_model = None
-_model_lock = threading.Lock()
 MODEL_DIR = os.environ.get("WHISPER_MODEL_DIR", "/opt/whisper")
 
 
-def _load_model():
-    global _model
-    with _model_lock:
-        if _model is None:
-            from faster_whisper import WhisperModel  # heavy import, only when needed
-            name = settings.get("whisper_model") or "base"
-            try:  # the image ships the model, so normally no network is needed
-                _model = WhisperModel(name, device="cpu", compute_type="int8",
-                                      download_root=MODEL_DIR, local_files_only=True)
-            except Exception:  # noqa: BLE001 - a different model size was picked: fetch it once
-                _model = WhisperModel(name, device="cpu", compute_type="int8", download_root=MODEL_DIR)
-        return _model
+class Cancelled(BaseException):
+    """Stop was pressed on the running task. A BaseException so the many "never fail on this" handlers
+    (except Exception) don't swallow it."""
+
+
+# Set by the engine: raises Cancelled once Stop is pressed. Called before each clip.
+CHECKPOINT = lambda: None  # noqa: E731
+
+
+class _Backend:
+    """Whisper runs in its own process (app.whisper_worker) so Stop can kill it mid-detection.
+    It's started on first use and kept for the next request; after a crash it's started again once."""
+
+    def __init__(self):
+        self._proc = None
+        self._lock = threading.Lock()
+        self._cancel = False
+        self.busy = False
+
+    def running(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    def _start(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self._proc = subprocess.Popen([os.environ.get("PYTHON") or __import__("sys").executable, "-m", "app.whisper_worker"],
+                                      cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      text=True, bufsize=1)
+        log.info("Whisper process started (pid %s)", self._proc.pid)
+
+    def _stop(self):
+        p, self._proc = self._proc, None
+        if p and p.poll() is None:
+            try:
+                p.kill()
+                p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def stop(self):
+        with self._lock:
+            self._stop()
+
+    def cancel(self):
+        """Stop what Whisper is doing right now. The process is killed (a running detection doesn't read
+        messages); it starts again on the next request."""
+        p = self._proc
+        if self.busy and p is not None and p.poll() is None:
+            self._cancel = True
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    def call(self, req):
+        with self._lock:
+            self.busy, self._cancel = True, False
+            try:
+                for attempt in (1, 2):
+                    if not self.running():
+                        self._start()
+                    try:
+                        self._proc.stdin.write(json.dumps(req) + "\n")
+                        self._proc.stdin.flush()
+                        line = self._proc.stdout.readline()
+                    except (OSError, ValueError):
+                        line = ""
+                    if line:
+                        res = json.loads(line)
+                        if not res.get("ok"):
+                            raise RuntimeError(res.get("error") or "Whisper failed")
+                        return res
+                    if self._cancel:  # killed by Stop: don't retry
+                        self._stop()
+                        raise Cancelled()
+                    self._stop()  # crashed (out of memory?): start fresh once
+                    if attempt == 2:
+                        raise RuntimeError("the Whisper process stopped unexpectedly (out of memory?)")
+            finally:
+                self.busy = False
+
+    def detect(self, wav):
+        return self.call({"cmd": "detect", "wav": wav, "model": settings.get("whisper_model") or "base",
+                          "model_dir": MODEL_DIR})
+
+
+backend = _Backend()
 
 
 def _load_wav(path):
@@ -125,11 +197,10 @@ def _load_wav(path):
 
 
 def whisper_available():
-    try:
-        import faster_whisper  # noqa: F401
+    if os.environ.get("DUBBARR_FAKE_WHISPER") == "1":
         return True
-    except ImportError:
-        return False
+    import importlib.util
+    return importlib.util.find_spec("faster_whisper") is not None
 
 
 def _channels(path, audio_index):
@@ -157,10 +228,10 @@ def whisper_detect(path, audio_index, clips=None):
     mono = ["-af", "pan=mono|c0=FC,highpass=f=120,lowpass=f=6000"] if surround else ["-ac", "1"]
     # skip the first ~10% (openings/cold opens) and the end credits
     points = [total * (0.15 + 0.7 * (i + 0.5) / n) for i in range(n)]
-    model = _load_model()
     votes, dists = [], []
     with tempfile.TemporaryDirectory() as tmp:
         for k, start in enumerate(points):
+            CHECKPOINT()  # Stop pressed: stop before the next clip
             wav = os.path.join(tmp, f"clip{k}.wav")
             try:
                 cmd = ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.1f}", "-t", "30",
@@ -173,14 +244,12 @@ def whisper_detect(path, audio_index, clips=None):
                     mono = ["-ac", "1"]  # surround layout without a centre channel: plain downmix
                     cmd = cmd[:cmd.index("-af")] + mono + cmd[cmd.index("-af") + 2:]
                     subprocess.run(cmd, timeout=120, check=True, capture_output=True)
-                audio = _load_wav(wav)
-                if audio.size < 16000:  # under a second of audio: nothing to judge
+                if os.path.getsize(wav) < 32044:  # under a second of 16 kHz audio: nothing to judge
                     continue
-                _, info = model.transcribe(audio, language=None, beam_size=1, vad_filter=True)
-                votes.append((info.language, float(info.language_probability)))
-                dist = getattr(info, "all_language_probs", None)
-                if dist:
-                    dists.append({str(k): float(v) for k, v in dist})
+                res = backend.detect(wav)
+                votes.append((res["language"], float(res["prob"])))
+                if res.get("all"):
+                    dists.append({str(k): float(v) for k, v in res["all"]})
             except Exception as e:  # noqa: BLE001 - a broken clip shouldn't kill the scan
                 log.warning("whisper clip failed (%s @%.0fs): %s", path, start, e)
     if len(dists) >= 2 and len(dists) == len(votes):
@@ -378,17 +447,12 @@ def evaluate(langs_raw, path=None, use_whisper=True, wanted=None):
 def selftest():
     """Load the model and run it on a short generated clip. Returns (ok, message)."""
     t0 = time.time()
-    try:
-        model = _load_model()
-    except Exception as e:  # noqa: BLE001
-        return False, f"model didn't load: {e.__class__.__name__}: {str(e)[:200]}"
-    t1 = time.time()
     with tempfile.TemporaryDirectory() as tmp:
         wav = os.path.join(tmp, "t.wav")
         try:
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=3",
                             "-ac", "1", "-ar", "16000", "-y", wav], check=True, timeout=60, capture_output=True)
-            model.transcribe(_load_wav(wav), language=None, beam_size=1)
+            backend.detect(wav)
         except Exception as e:  # noqa: BLE001
-            return False, f"model loaded but couldn't run: {e.__class__.__name__}: {str(e)[:200]}"
-    return True, f"model '{settings.get('whisper_model')}' loaded in {t1 - t0:.1f}s, test clip in {time.time() - t1:.1f}s"
+            return False, f"Whisper couldn't run: {e.__class__.__name__}: {str(e)[:200]}"
+    return True, f"model '{settings.get('whisper_model')}' loaded and ran a test clip in {time.time() - t0:.1f}s"

@@ -1,46 +1,60 @@
 {% extends "base.html" %}
 {% block title %}Tasks{% endblock %}
 {% block content %}
-<div class="bar"><h1>Tasks</h1>
+<div class="bar" id="tasks-page" data-sig="{{ (tasks.now.label if tasks.now else '') }}|{{ tasks.queued }}|{{ tasks.paused }}|{{ tasks.now.stopping if tasks.now else '' }}"><h1>Tasks</h1>
   <div class="right">
     {% if tasks.paused %}<button class="btn pri" type="button" data-post="/api/pause" data-body='{"paused": false}' data-done="Resumed" data-reload>Resume</button>
     {% else %}<button class="btn" type="button" data-post="/api/pause" data-body='{"paused": true}' data-done="Paused" data-reload title="Background work waits between files; things you click still run">Pause</button>{% endif %}
-    <button class="btn" type="button" data-post="/api/tasks/stop" data-confirm="Stop the task that's running now? What it already finished is kept." data-done="Stopping…" {{ 'disabled' if not tasks.now }}>Stop current</button>
-    <button class="btn" type="button" data-post="/api/tasks/clear" data-confirm="Drop all {{ tasks.queued }} waiting task(s)? Scheduled scans and checks come back on their own; anything you clicked would need clicking again." data-done="Queue cleared" {{ 'disabled' if not tasks.queued }}>Clear queue</button>
+    <button class="btn" type="button" data-post="/api/tasks/cancel" data-body='{"all": true}' data-confirm="Cancel all {{ tasks.queued }} waiting task(s)? Scheduled scans and checks come back on their own; anything you clicked needs clicking again." data-done="Cancelled" data-reload {{ 'disabled' if not tasks.queued }}>Cancel all</button>
   </div>
 </div>
 
-{% if tasks.paused %}<div class="flash warn">Paused. Scans and language checks wait (a running one stops at its next file) until you click Resume. Things you click — Try again, searches, Whisper checks, restores — still run.</div>{% endif %}
+{% if tasks.paused %}<div class="flash warn">Paused. Scans, checks and Whisper wait (a running one stops at its next file) until you click Resume. Your clicks — Try again, searches, Whisper checks, restores — still run.</div>{% endif %}
+
 <section class="card pad" id="task-now">
   <h2 style="margin:0 0 8px">Running now</h2>
   {% if tasks.now %}
     <div class="tnow">
-      <div class="ttext">{{ tasks.now.text }}</div>
+      <div class="trow">
+        <div class="ttext">{{ tasks.now.label }}</div>
+        {% if tasks.now.stopping %}<span class="btn sm" aria-disabled="true">stopping…</span>
+        {% else %}<button class="btn sm warn" type="button" data-post="/api/tasks/stop" data-done="Stopping…" data-reload title="Stop at its next step. A running Whisper is stopped right away. What it already finished is kept.">Stop</button>{% endif %}
+      </div>
       {% if tasks.now.total %}
       {% set pct = (100 * (tasks.now.done or 0) / tasks.now.total)|round|int %}
       <div class="tbar"><i style="width:{{ pct }}%"></i></div>
       <div class="sub">{{ tasks.now.done }} of {{ tasks.now.total }} · {{ pct }}%</div>
       {% endif %}
-      <div class="sub">Running for {{ (tasks.now.running_for // 60) }} min {{ tasks.now.running_for % 60 }} s{% if tasks.now.since_update is not none %} · last step {{ tasks.now.since_update }} s ago{% endif %}</div>
-      {% if tasks.now.since_update and tasks.now.since_update > 600 %}<div class="flash warn" style="margin-top:8px">No progress for {{ tasks.now.since_update // 60 }} minutes. A big file may still be going through Whisper, but if this doesn't move, Stop current or restart the container (the queue isn't kept across restarts).</div>{% endif %}
+      <div class="sub">Running for {{ tasks.now['for'] // 60 }} min {{ tasks.now['for'] % 60 }} s{% if tasks.now.since_update is not none %} · last step {{ tasks.now.since_update }} s ago{% endif %}</div>
+      {% if tasks.now.since_update and tasks.now.since_update > 600 %}<div class="flash warn" style="margin-top:8px">No progress for {{ tasks.now.since_update // 60 }} minutes. A big file may still be going through Whisper; Stop if it doesn't move.</div>{% endif %}
     </div>
   {% else %}
     <p class="sub" style="margin:0">Nothing running. Dubbarr is idle.</p>
   {% endif %}
 </section>
 
-<section class="card pad" style="margin-top:16px">
-  <h2 style="margin:0 0 8px">Waiting · {{ tasks.queued }}</h2>
-  {% if tasks.groups %}
-  <div class="tablewrap"><table>
-    <thead><tr><th>Task</th><th style="text-align:right">Count</th><th>Next up</th></tr></thead>
-    <tbody>{% for g in tasks.groups %}
-      <tr><td>{{ {'probe_item':'Check languages','whisper_check':'Whisper checks','scan_item':'Re-check files','survey':'Read languages','try':'Try again','strip':'Strip tracks','force_search':'Searches','force_season':'Season searches','manual_grab':'Interactive grabs','check_queue':'Queue checks','sync_item':'Syncs','full_scan':'Full scan','restore_original':'Restores'}.get(g.kind, g.kind|replace('_',' ')|capitalize) }}</td>
-        <td style="text-align:right">{{ g.count }}</td>
-        <td class="sub">{{ g.examples|join(' · ') }}{% if g.count > 3 %} …{% endif %}</td></tr>
+{% set empty = tasks.lanes|selectattr('total', 'equalto', 0)|map(attribute='title')|list %}
+{% for ln in tasks.lanes if ln.total %}
+<section class="card pad lanecard" style="margin-top:16px">
+  <div class="trow">
+    <h2 style="margin:0">{{ ln.title }} · {{ ln.total }}</h2>
+    <button class="btn sm" type="button" data-post="/api/tasks/cancel" data-body='{"lane": "{{ ln.lane }}"}' data-confirm="Cancel all {{ ln.total }} waiting in {{ ln.title }}?" data-done="Cancelled" data-reload>Cancel all</button>
+  </div>
+  <p class="sub" style="margin:4px 0 10px">{{ ln.note }}{% if tasks.paused and ln.lane != 'urgent' %} <span style="color:#f5b06a">Paused: waiting until you resume.</span>{% endif %}</p>
+  <div class="kchips">
+    {% for k in ln.kinds %}<span class="kchip">{{ k.name }} <b>{{ k.n }}</b><button type="button" class="kx" data-post="/api/tasks/cancel" data-body='{"lane": "{{ ln.lane }}", "kind": "{{ k.kind }}"}' data-confirm="Cancel all {{ k.n }} “{{ k.name }}” task(s)?" data-done="Cancelled" data-reload aria-label="Cancel all {{ k.name }}" title="Cancel all {{ k.name }}">×</button></span>{% endfor %}
+  </div>
+  <div class="tablewrap"><table class="ttable">
+    <tbody>{% for j in ln.jobs %}
+      <tr><td class="num">{{ loop.index }}</td><td>{{ j.label }}</td>
+        <td class="acts">{% if not (loop.first and ln.lane == 'urgent') %}<button class="btn sm" type="button" data-post="/api/tasks/next" data-body='{"id": {{ j.id }}}' data-done="Runs next" data-reload>Run next</button>{% endif %}
+          <button class="btn sm" type="button" data-post="/api/tasks/cancel" data-body='{"ids": [{{ j.id }}]}' data-done="Cancelled" data-reload>Cancel</button></td></tr>
     {% endfor %}</tbody>
   </table></div>
-  {% else %}<p class="sub" style="margin:0">Nothing waiting.</p>{% endif %}
-  <p class="sub" style="margin:10px 0 0">Your clicks (Try again, searches, Whisper checks) jump ahead of long scans. Whisper takes about 10–30 seconds per file, so checking a big library can take hours; it keeps going in the background.</p>
+  {% if ln.total > ln.jobs|length %}<p class="sub" style="margin:8px 0 0">…and {{ ln.total - ln.jobs|length }} more</p>{% endif %}
 </section>
+{% endfor %}
+
+{% if empty %}<p class="sub" style="margin:14px 2px 0">Nothing waiting in: {{ empty|join(', ') }}.</p>{% endif %}
+<p class="sub" style="margin:8px 2px 0">Run next moves a task to the very front (it runs next, even while paused). Whisper takes about 10–30 seconds per file, so checking a big library can take hours.</p>
 {% endblock %}

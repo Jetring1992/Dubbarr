@@ -42,7 +42,8 @@
     const isItem = path.startsWith("/item/");
     const isList = /^\/(series|movies|queue|activity)/.test(path);
     const isTasks = path.startsWith("/tasks");
-    let wasBusy = mode.dataset.busy === "1", lastAct = null, lastSwap = 0, doneTimer = null, swapping = false;
+    let wasBusy = mode.dataset.busy === "1", lastAct = null, lastSwap = 0, doneTimer = null, swapping = false,
+        lastSig = null;
 
     function paint(st, done) {
       mode.textContent = "";
@@ -104,8 +105,13 @@
       }
       if (st.busy) { clearTimeout(doneTimer); doneTimer = null; }
       // a show page refreshes whenever something new is logged; long lists only when the work is done
+      // Tasks: refresh when the running task, the queue count, pause or "stopping" changes
+      const sig = (st.task ? st.task.label + "|" + (st.task.stopping ? 1 : 0) + "|" + (st.task.done || 0) : "") +
+                  "|" + st.queued + "|" + (st.paused ? 1 : 0);
+      const tasksChanged = isTasks && lastSig !== null && sig !== lastSig;
+      lastSig = sig;
       if ((isItem && (changed || finished) && Date.now() - lastSwap > 4000) || (isList && finished) ||
-          (isTasks && (st.busy || finished))) swap();
+          tasksChanged || (isTasks && finished)) swap();
       wasBusy = st.busy; lastAct = st.activity;
       setTimeout(tick, document.hidden ? 20000 : (st.busy ? 3000 : 8000));
     }
@@ -304,6 +310,17 @@
     }
     // close an open toolbar menu when clicking elsewhere
     $$("details.tbmenu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+    // a menu inside a season header: open it without folding the season
+    const ms = e.target.closest(".srow-actions details.tbmenu > summary");
+    if (ms) { e.preventDefault(); e.stopPropagation(); ms.parentElement.open = !ms.parentElement.open; return; }
+    const ta = e.target.closest("[data-toggle-all]");
+    if (ta) {
+      const all = $$(ta.dataset.toggleAll);
+      const open = all.some((d) => !d.open);
+      all.forEach((d) => { d.open = open; });
+      ta.textContent = open ? "Collapse all" : "Expand all";
+      return;
+    }
     const sm = e.target.closest("[data-select-mode]");
     if (sm) {
       const on = document.body.classList.toggle("selecting");
@@ -335,7 +352,9 @@
     const wb = e.target.closest("[data-whisper]");
     if (wb) {
       e.preventDefault();
-      if (!wb.dataset.whisper && !confirm("Listen to " + wb.dataset.label + " with Whisper?\n\nTakes about 10–30 seconds per file. Nothing on disk is changed.")) return;
+      const many = !wb.dataset.whisper || wb.dataset.whisper.split(",").length > 1;
+      if (many && !confirm("Listen to " + wb.dataset.label + " with Whisper?\n\nTakes about 10–30 seconds per file. Nothing on disk is changed.")) return;
+      const om = wb.closest("details.tbmenu"); if (om) om.open = false;
       try {
         await api("/api/items/whisper", { app: wb.dataset.app, item_id: wb.dataset.item,
                                          episode_ids: wb.dataset.whisper ? wb.dataset.whisper.split(",") : [] });
