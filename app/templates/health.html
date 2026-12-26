@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Health{% endblock %}
+{% block content %}
+{% set errs = checks|selectattr('state', 'equalto', 'error')|list|length %}
+{% set warns = checks|selectattr('state', 'equalto', 'warn')|list|length %}
+<div class="bar"><h1>Health</h1>
+  <div class="right"><a class="btn" href="/health">Check again</a></div>
+</div>
+{% if errs %}<div class="flash warn">{{ errs }} problem{{ 's' if errs != 1 }} need{{ 's' if errs == 1 }} fixing{% if warns %}, and {{ warns }} warning{{ 's' if warns != 1 }}{% endif %}. Each one says how.</div>
+{% elif warns %}<div class="flash">Everything works. {{ warns }} thing{{ 's' if warns != 1 }} could be better (below).</div>
+{% else %}<div class="flash">Everything Dubbarr needs is working.</div>{% endif %}
+
+{% for group, items in groups %}
+<section class="card pad hgroup">
+  <h2 style="margin:0 0 4px">{{ group }}</h2>
+  {% for ch in items %}
+  <div class="hrow">
+    <span class="badge {{ {'ok': 'b-ok', 'warn': 'b-wait', 'error': 'b-miss', 'off': 'b-off'}[ch.state] }}">{{ {'ok': 'OK', 'warn': 'Warning', 'error': 'Problem', 'off': 'Off'}[ch.state] }}</span>
+    <div class="t"><span>{{ ch.name }}</span>
+      <small>{{ ch.detail }}</small>
+      {% if ch.fix %}<small class="fix"><b>Fix:</b> {% if ch.fix.startswith('Add this line') %}{{ ch.fix.split(':  ')[0] }}: <code>{{ ch.fix.split(':  ')[1] }}</code>{% else %}{{ ch.fix }}{% endif %}{% if ch.link %} <a href="{{ ch.link }}">{{ 'Open Settings' if ch.link == '/settings' else 'Show' }}</a>{% endif %}</small>{% endif %}
+      {% if ch.name == 'Whisper' and ch.state == 'ok' %}<span><button type="button" class="btn sm" id="test-whisper">Test Whisper</button> <small id="whisper-out"></small></span>{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endfor %}
+
+<section class="card pad" id="unlinked">
+  <div class="bar" style="margin:0 0 4px"><h2 style="margin:0">Unlinked files</h2>
+    <div class="right">
+      {% if unlinked|selectattr('info.matched')|list %}<button class="btn sm pri" data-post="/api/unlinked/import" data-body='{"all": true}' data-confirm="Ask Sonarr/Radarr to import all {{ unlinked|selectattr('info.matched')|list|length }} matched file(s) where they are?" data-done="Importing: this page updates when it's done">Import all</button>{% endif %}
+      <button class="btn sm" data-post="/api/unlinked/scan" data-body='{}' data-done="Looking: this page updates when it's done" {{ 'disabled' if looking }}>{{ 'Looking…' if looking else 'Look now' }}</button>
+    </div>
+  </div>
+  <p class="sub" style="margin:0 0 8px">Video files in a show's or movie's folder that Sonarr/Radarr never linked, for example ones copied in by hand. Sonarr/Radarr call them Missing, so Dubbarr can't check them. Dubbarr looks every 6 hours through Sonarr/Radarr's own Manual Import; Import links the file where it is and fills in the language from the file when Sonarr/Radarr couldn't tell.</p>
+  {% for u in unlinked %}
+  <div class="urow">
+    <div class="t"><a href="/item/{{ u.app }}/{{ u.item_id }}">{{ u.title }}</a>
+      <small class="mono" style="overflow-wrap:anywhere">{{ u.rel }}</small>
+      <small>{% if u.info.labels %}{{ u.info.labels|join(', ') }} · {% endif %}{{ 'quality unknown (guessed from the video)' if u.info.quality == 'Unknown' else u.info.quality }}{% if u.info.languages %} · {{ u.info.languages|join(', ') }}{% else %} · language unknown (read from the file on import){% endif %}{% if u.info.size %} · {{ '%.2f'|format(u.info.size / 1073741824) }} GB{% endif %}</small>
+      {% for rj in u.info.rejections %}<small class="warn">{{ rj }}</small>{% endfor %}</div>
+    {% if u.info.matched %}<button class="btn sm pri" data-post="/api/unlinked/import" data-body='{{ {"app": u.app, "path": u.path}|tojson }}' data-done="Importing: this page updates when it's done">Import</button>
+    {% else %}<span class="sub">{{ 'Sonarr' if u.app == 'sonarr' else 'Radarr' }} couldn't tell what this is: match it in {{ 'Sonarr' if u.app == 'sonarr' else 'Radarr' }} → Wanted → Manual Import.</span>{% endif %}
+  </div>
+  {% else %}
+  <p class="sub" style="margin:0">None found.</p>
+  {% endfor %}
+</section>
+{% endblock %}

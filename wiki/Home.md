@@ -18,6 +18,7 @@ English is the default required ("primary") language; any of 30 languages can be
 - **[Replacing Files](Replacing-Files)** — Try again, waiting for dubs, keeping and restoring originals
 - **[Track Stripping](Track-Stripping)** — remove unwanted audio and subtitle tracks
 - **[Tasks](Tasks)** — see what's running, stop it, clear the queue
+- **[Health](Health)** — everything Dubbarr depends on, files Sonarr/Radarr never linked, each with a fix
 
 ## Reference
 

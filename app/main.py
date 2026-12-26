@@ -14,8 +14,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import arr, auth, db, filters, lang, languages, notify, peer, settings, strip
+from . import arr, auth, customformat, db, filters, lang, languages, notify, peer, settings, strip, unlinked
 from . import engine as engine_mod
+from . import health as health_mod
 from .engine import engine
 
 __version__ = "1.16.0"
@@ -172,6 +173,7 @@ def render(request, name, **ctx):
         "pinned": [f for f in filters.all_filters() if f["pinned"]],
         "user": request.state.user,
         "auth_method": settings.get("auth_method"),
+        "health_bad": health_mod.LAST["errors"], "health_warn": health_mod.LAST["warnings"] + (1 if unlinked.count() else 0),
     }
     base.update(ctx)
     return templates.TemplateResponse(request, name, base)
@@ -478,7 +480,7 @@ def item_page(request: Request, app_name: str, item_id: int):
                 g["unconf_n"] += 1
                 g["unconf"] += list(r.get("ep_ids") or [])
     return render(request, "item.html", bulk=bulk, subs_peer=subs_peer, subarr_link=peer.link(f"/item/{app_name}/{item_id}"),
-                  preview=preview, preview_error=preview_error, summary=summary, kept=kept, item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
+                  preview=preview, preview_error=preview_error, summary=summary, kept=kept, unlinked=unlinked.rows(app_name, item_id), item=item, seasons=seasons, slots=slots, acts=acts, flags=flags,
                   app_name=app_name, strips=strips, strips_by_file=strips_by_file, recycle_days=settings.get("recycle_days"))
 
 
@@ -610,6 +612,7 @@ JOB_NAMES = {
     "restore_original": "Restore original", "restore": "Restore stripped file", "waiting_checks": "Dub checks",
     "peer_strip": "Subtitles for Subarr", "digest": "Digest", "recycle_cleanup": "Recycle clean-up",
     "reset": "Reset", "accept": "Mark OK", "stop_waiting": "Stop waiting",
+    "find_unlinked": "Look for unlinked files", "import_unlinked": "Import a file",
 }
 
 
@@ -669,6 +672,103 @@ async def api_tasks_action(request: Request, action: str):
             jid = 0
         return {"ok": engine.run_next(jid)}
     return JSONResponse({"error": "unknown action"}, 400)
+
+
+# ------------------------------------------------------------------ health, unlinked files, custom format
+
+def _unlinked_rows():
+    out = []
+    for r in unlinked.rows():
+        r["title"] = engine_mod.item_title(r["app"], r["item_id"])
+        out.append(r)
+    return out
+
+
+@app.get("/health", response_class=HTMLResponse)
+def page_health(request: Request):
+    checks = health_mod.run()
+    groups = []
+    for ch in checks:
+        if not groups or groups[-1][0] != ch["group"]:
+            groups.append((ch["group"], []))
+        groups[-1][1].append(ch)
+    return render(request, "health.html", groups=groups, checks=checks, unlinked=_unlinked_rows(),
+                  looking=any(j[0] == "find_unlinked" for j in ([engine.current] if engine.current else [])))
+
+
+@app.get("/api/checks")
+def api_checks():
+    """Everything Health checks, as JSON (also for scripts): [{group, name, state: ok|warn|error|off, detail, fix}]."""
+    return {"checks": health_mod.run(), "unlinked": unlinked.rows()}
+
+
+@app.post("/api/checks/whisper")
+async def api_check_whisper(request: Request):
+    if not lang.whisper_available():
+        return {"ok": False, "msg": "Whisper isn't installed in this image."}
+    ok, msg = await run_in_threadpool(lang.selftest)
+    return {"ok": ok, "msg": msg}
+
+
+@app.post("/api/unlinked/scan")
+async def api_unlinked_scan(request: Request):
+    data = await body(request)
+    a = app_of(data)
+    try:
+        iid = int(data["item_id"]) if data.get("item_id") is not None else None
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad item"}, 400)
+    if iid is not None and not a:
+        return JSONResponse({"error": "bad app"}, 400)
+    engine.enqueue("find_unlinked", a, iid)
+    return {"ok": True}
+
+
+@app.post("/api/unlinked/import")
+async def api_unlinked_import(request: Request):
+    data = await body(request)
+    a, path = app_of(data), str(data.get("path") or "")
+    paths = [path] if path else []
+    if data.get("all"):  # every listed file (of one app, or both)
+        rows = [r for r in unlinked.rows(a) if r["info"].get("matched")]
+    else:
+        rows = [r for r in unlinked.rows(a) if r["path"] in paths]
+    if not rows:  # only files Dubbarr found itself can be imported: no arbitrary paths
+        return JSONResponse({"error": "That file isn't on Dubbarr's list. Look again first."}, 400)
+    for r in rows:
+        engine.enqueue("import_unlinked", r["app"], r["item_id"], r["path"])
+    return {"ok": True, "count": len(rows)}
+
+
+@app.get("/api/customformat/{app_name}")
+def api_cf_status(app_name: str):
+    if app_name not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    try:
+        return customformat.status(app_name)
+    except arr.ArrError as e:
+        return JSONResponse({"error": str(e)}, 502)
+
+
+@app.post("/api/customformat/{app_name}")
+async def api_cf_apply(request: Request, app_name: str):
+    if app_name not in ("sonarr", "radarr"):
+        return JSONResponse({"error": "bad app"}, 400)
+    data = await body(request)
+    try:
+        score = max(1, min(10000, int(data.get("score") or 100)))
+        ids = [int(i) for i in data.get("profiles") or []][:100]
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "bad score or profile"}, 400)
+    try:
+        if data.get("remove"):
+            msg = await run_in_threadpool(customformat.remove, app_name)
+        else:
+            msg = await run_in_threadpool(customformat.apply, app_name, ids, score)
+    except arr.ArrError as e:
+        return JSONResponse({"error": str(e)}, 502)
+    db.log("action", "Prefer dubbed releases", msg, app_name)
+    return {"ok": True, "msg": msg}
 
 
 @app.get("/tasks", response_class=HTMLResponse)

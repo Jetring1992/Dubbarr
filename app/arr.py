@@ -36,14 +36,14 @@ class ArrClient:
         except ValueError:
             return None
 
-    def get(self, path, **params):
-        return self._req("GET", path, params=params or None)
+    def get(self, path, timeout=60, **params):
+        return self._req("GET", path, params=params or None, timeout=timeout)
 
     def post(self, path, body=None, timeout=60):
         return self._req("POST", path, json=body, timeout=timeout)
 
-    def put(self, path, body=None):
-        return self._req("PUT", path, json=body)
+    def put(self, path, body=None, **params):
+        return self._req("PUT", path, json=body, params=params or None)
 
     def delete(self, path):
         return self._req("DELETE", path)
@@ -76,6 +76,35 @@ class ArrClient:
 
     def command(self, name, **body):
         return self.post("/command", {"name": name, **body})
+
+    def command_status(self, cid):
+        return self.get(f"/command/{int(cid)}") or {}
+
+    def root_folders(self):
+        return self.get("/rootfolder") or []
+
+    def languages(self):
+        """[{id, name}] as Sonarr/Radarr name them (English = 1 in both)."""
+        return self.get("/language") or []
+
+    def quality_definitions(self):
+        return self.get("/qualitydefinition") or []
+
+    def manual_import_scan(self, folder, item_id):
+        """What Manual Import would show for a folder: files not yet linked, with Sonarr/Radarr's match and reasons."""
+        key = "seriesId" if self.app == "sonarr" else "movieId"
+        return self._req("GET", "/manualimport", params={"folder": folder, key: item_id,
+                                                        "filterExistingFiles": "true"}, timeout=120) or []
+
+    # custom formats (Sonarr v4+, Radarr v3+)
+    def custom_formats(self):
+        return self.get("/customformat") or []
+
+    def custom_format_schema(self):
+        return self.get("/customformat/schema") or []
+
+    def profiles_full(self):
+        return self.get("/qualityprofile") or []
 
     def queue(self):
         data = self.get("/queue", page=1, pageSize=500, includeUnknownSeriesItems="false",

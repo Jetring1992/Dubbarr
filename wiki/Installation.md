@@ -25,7 +25,7 @@ Sonarr and Radarr tell Dubbarr where a file is, e.g. `/media/TV Shows/Naruto/S01
 
 Easiest: open **Docker → Sonarr → Edit**, find the path whose container path holds your media (e.g. `/media` or `/tv`), and give Dubbarr the **same container path → same host path**. Do the same for Radarr if its paths differ.
 
-To check: **Sonarr → Settings → Media Management → Root Folders** lists the paths it uses. Every root folder must exist inside Dubbarr at the same path. **Settings → Diagnostics** in Dubbarr tests this.
+To check: **Sonarr → Settings → Media Management → Root Folders** lists the paths it uses. Every root folder must exist inside Dubbarr at the same path. **Health** in Dubbarr tests this and suggests the path mapping to add.
 
 ### Read-only or read/write?
 

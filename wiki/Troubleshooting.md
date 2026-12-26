@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with **Settings → Diagnostics** and **Activity** — most problems show up there.
+Start with **[Health](Health)** and **Activity** — most problems show up there, with a fix.
 
 ## "Can't reach the file at /media/…"
 
@@ -10,6 +10,10 @@ Dubbarr can't find the file at the path Sonarr/Radarr reported. Its media folder
 - Fix by adding the folder to Dubbarr at the same container path, or add a **path mapping** (Settings → Detection): `/media/Movies=/media/Media/Movies`.
 
 See [Installation → Matching paths](Installation#matching-sonarr-and-radarrs-paths).
+
+## Plex plays a file but Sonarr/Radarr say Missing
+
+The file was never linked (often copied in by hand), so Dubbarr shows "No files yet". Open the movie or show in Dubbarr and click **Look in the folder**, or see **Health → Unlinked files**, then **Import**. Dubbarr fills in the language from the file when Sonarr/Radarr can't tell, which is usually why their own Import button is greyed out. See [Health](Health#unlinked-files).
 
 ## "Original not kept"
 

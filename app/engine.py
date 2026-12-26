@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import arr, db, filters, lang, languages, notify, peer, plex, settings, strip
+from . import arr, db, filters, lang, languages, notify, peer, plex, settings, strip, unlinked
 
 log = logging.getLogger("dubbarr.engine")
 
@@ -168,8 +168,8 @@ class Engine:
     # Lanes, in the order they run. "Your clicks" always run, even while paused.
     LANES = ("urgent", "sync", "checks", "whisper")
     URGENT = ("try", "whisper_check", "restore_original", "force_search", "force_season", "manual_grab",
-              "check_queue", "reset", "accept", "stop_waiting", "restore")
-    SYNC = ("full_scan", "sync", "sync_item", "survey_all", "survey", "scan_item")
+              "check_queue", "reset", "accept", "stop_waiting", "restore", "import_unlinked")
+    SYNC = ("full_scan", "sync", "sync_item", "survey_all", "survey", "scan_item", "find_unlinked")
     WHISPER = ("probe_item",)  # Check languages / Check unknown: Whisper on untagged tracks, the slow part
     QUEUED_MARK = ("try", "strip")  # jobs that show "Queued" on their episode until they run (or are cancelled)
 
@@ -372,6 +372,8 @@ class Engine:
             "waiting_checks": lambda: "Checking for dubs", "digest": lambda: "Sending the digest",
             "recycle_cleanup": lambda: "Emptying the recycle bins",
             "peer_strip": lambda: "Removing subtitles for Subarr",
+            "find_unlinked": lambda: f"Looking for unlinked files{(': ' + title()) if len(args) > 1 else ''}",
+            "import_unlinked": lambda: f"Importing a file: {title()}",
         }.get(name, lambda: name.replace("_", " ").capitalize())().strip(": ")
 
     def _scheduler(self):
@@ -388,6 +390,12 @@ class Engine:
                 # Subarr's subtitle removals that had to wait (the file was busy): try again every 10 minutes
                 for r in db.q("SELECT app, file_id FROM peer_strip WHERE ts < ?", (now() - 600,)):
                     self.enqueue("peer_strip", r["app"], r["file_id"])
+                from . import health  # the sidebar's Health badge stays current without opening the page
+                if now() - health.LAST["at"] > 3600:
+                    health.run()
+                if now() - float(settings.get("last_unlinked") or 0) > 6 * 3600:
+                    settings.set("last_unlinked", now())
+                    self.enqueue("find_unlinked")
                 if settings.get("digest_enabled") and now() - float(settings.get("last_digest") or 0) > 30 * DAY:
                     self.enqueue("digest")
                 if now() - float(settings.get("last_backup") or 0) > DAY:
@@ -640,6 +648,61 @@ class Engine:
                 db.x("DELETE FROM slots WHERE app=? AND item_id=?", (app, iid))
         if app == "sonarr":  # fill in languages right after a sync, not just on the hourly scan
             self.enqueue("survey_all", app)
+
+    def job_find_unlinked(self, app=None, item_id=None):
+        """Files in a show's or movie's folder that Sonarr/Radarr never linked (they say Missing): found through
+        their own Manual Import, listed on the item page and on Health with an Import button."""
+        apps = [app] if app else arr.configured_apps()
+        found = 0
+        for a in apps:
+            c = arr.client(a)
+            if item_id is not None:
+                todo = db.q("SELECT * FROM items WHERE app=? AND item_id=?", (a, item_id))
+            else:
+                todo = [it for it in db.q("SELECT * FROM items WHERE app=?", (a,)) if unlinked.worth_asking(a, it)]
+                # anything listed before but no longer worth asking about (imported meanwhile) goes
+                keep = {it["item_id"] for it in todo}
+                for r in db.q("SELECT DISTINCT item_id FROM unlinked WHERE app=?", (a,)):
+                    if r["item_id"] not in keep:
+                        db.x("DELETE FROM unlinked WHERE app=? AND item_id=?", (a, r["item_id"]))
+            for n, it in enumerate(todo):
+                self.step(f"Looking for unlinked files: {it['title']}", n, len(todo))
+                self.checkpoint()
+                found += unlinked.scan_item(a, it["item_id"], c)
+        if item_id is None:
+            settings.set("last_unlinked", now())
+            if found:
+                db.log("warn", f"{found} file(s) in your folders aren't linked in Sonarr/Radarr",
+                       "They show as Missing there, so Dubbarr can't check them. Import them from Health.")
+        return found
+
+    def job_import_unlinked(self, app, item_id, path):
+        name = item_title(app, item_id)
+        if settings.get("dry_run"):
+            db.log("info", f"{name}: would import a file (dry run)", os.path.basename(path), app, item_id)
+            return
+        ok, msg = unlinked.import_file(app, item_id, path)
+        db.log("action" if ok else "error", f"{name}: {'file imported' if ok else 'import failed'}", msg, app, item_id)
+        if ok:
+            self._resync_one(app, item_id)
+
+    def _resync_one(self, app, item_id):
+        """Pull one show/movie again (after an import) and check it the way a webhook would."""
+        c = arr.client(app)
+        raw = c.item(item_id)
+        if not raw:
+            return
+        row = db.q1("SELECT * FROM items WHERE app=? AND item_id=?", (app, item_id))
+        meta = _meta(app, raw, c.tags(), c.quality_profiles())
+        old = db.jload(row["meta"], {}) if row else {}
+        for k in ("audio_language", "subtitle_language"):
+            if k in (old or {}):
+                meta[k] = old[k]
+        db.x("UPDATE items SET meta=? WHERE app=? AND item_id=?", (json.dumps(meta), app, item_id))
+        if row and (row["monitored"] or _in_flight(app, item_id)):
+            self.job_scan_item(app, item_id)
+        else:
+            self.job_survey(app, item_id)
 
     def job_sync_item(self, app, item_id):
         """Webhook path: refresh one item, then scan it if monitored."""

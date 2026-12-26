@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS peer_strip (
 CREATE TABLE IF NOT EXISTS replaced (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, app TEXT, item_id INTEGER, slot_id INTEGER,
   path TEXT, recycle_path TEXT, release TEXT, status TEXT);
+CREATE TABLE IF NOT EXISTS unlinked (
+  app TEXT, item_id INTEGER, path TEXT, rel TEXT, info TEXT, ts REAL, PRIMARY KEY (app, path));
 CREATE TABLE IF NOT EXISTS probes (
   app TEXT, file_id INTEGER, audio TEXT, detail TEXT, ts REAL, PRIMARY KEY (app, file_id));
 CREATE TABLE IF NOT EXISTS filters (

@@ -67,6 +67,12 @@ Mirrors Sonarr/Radarr:
 - Username and password
 - **API Key** — with copy and regenerate buttons. Used by Subarr, webhooks and scripts; regenerating means updating those too.
 
-## Diagnostics
+## Prefer dubbed releases
 
-Checks ffprobe, Whisper, and that Dubbarr can reach your media at the paths Sonarr/Radarr report.
+Adds a custom format called **Dubbarr: English audio** (named after your primary language) to Sonarr and Radarr, and gives it a score in the quality profiles you tick (100 by default). It matches releases Sonarr/Radarr parse as English, and names that say ENG, English, Dubbed, Dual Audio or Multi ("Multi-Subs" doesn't count). Sonarr and Radarr then prefer those releases, so fewer wrong files get grabbed in the first place.
+
+It only adds a score: nothing is rejected and each profile's minimum score is left alone. **Apply** again to change the profiles or the score; **Remove** takes the format and its scores out. After changing your primary language, Apply again and the old format is replaced. Sonarr needs v4 (v3 has no custom formats).
+
+## Health
+
+The checks that used to be here (ffprobe, Whisper, media paths) are on the [Health](Health) page, with more of them and a fix for each.

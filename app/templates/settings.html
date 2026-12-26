@@ -104,6 +104,20 @@
     </div>
   </section>
 
+  <section class="card pad" style="display:flex;flex-direction:column;gap:12px" id="cf">
+    <h2>Prefer dubbed releases</h2>
+    <p class="sub" style="margin:0">Adds a custom format called “Dubbarr: {{ default_lang() }} audio” to Sonarr and Radarr and gives it a score in the quality profiles you tick, so they pick releases that look like they have {{ default_lang() }} audio in the first place (parsed as {{ default_lang() }}, or ENG, Dubbed, Dual Audio, Multi in the name). Fewer wrong files get grabbed, so Dubbarr has less to replace. It only adds a score: nothing is rejected. Sonarr needs v4.</p>
+    {% for a, name in [('sonarr','Sonarr'),('radarr','Radarr')] %}{% if apps[a] %}
+    <div class="cfbox" data-cf="{{ a }}"><b>{{ name }}</b> <span class="sub cf-state">Loading…</span>
+      <div class="cf-profiles"></div>
+      <div class="bar" style="gap:8px;margin:0"><label class="field" style="flex-direction:row;align-items:center;gap:8px">Score <input class="input cf-score" type="number" min="1" max="10000" value="{{ s.cf_score }}" style="width:90px"></label>
+        <button type="button" class="btn sm pri cf-apply">Apply to {{ name }}</button>
+        <button type="button" class="btn sm cf-remove" hidden>Remove from {{ name }}</button></div>
+    </div>
+    {% endif %}{% endfor %}
+    {% if not apps.sonarr and not apps.radarr %}<p class="sub" style="margin:0">Connect Sonarr or Radarr first.</p>{% endif %}
+  </section>
+
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
     <h2>Detection</h2>
     <label class="row"><span class="toggle"><input type="checkbox" name="whisper_enabled" {{ 'checked' if s.whisper_enabled }}><span></span></span>
@@ -173,10 +187,8 @@
   </section>
 
   <section class="card pad" style="display:flex;flex-direction:column;gap:12px">
-    <h2>Diagnostics</h2>
-    <p class="sub" style="margin:0">Checks that ffprobe and Whisper work inside the container and that Dubbarr can reach your media at the paths Sonarr/Radarr report.</p>
-    <div><button type="button" class="btn sm" id="run-diag">Run checks</button></div>
-    <div id="diag-out" style="display:flex;flex-direction:column;gap:6px"></div>
+    <h2>Health</h2>
+    <p class="sub" style="margin:0">Connections, media folders, Whisper, ffprobe and files Sonarr/Radarr haven't linked are all checked on the <a href="/health">Health page</a>, each with how to fix it.</p>
   </section>
 
   <div class="bar" style="position:sticky;bottom:0;background:var(--bg);padding:12px 0">

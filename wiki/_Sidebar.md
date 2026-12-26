@@ -12,6 +12,7 @@
 - [Replacing Files](Replacing-Files)
 - [Track Stripping](Track-Stripping)
 - [Tasks](Tasks)
+- [Health](Health)
 
 **Reference**
 - [Settings](Settings)

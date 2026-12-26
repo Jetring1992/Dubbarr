@@ -40,7 +40,7 @@
     if (!mode) return;
     const path = location.pathname;
     const isItem = path.startsWith("/item/");
-    const isList = /^\/(series|movies|queue|activity)/.test(path);
+    const isList = /^\/(series|movies|queue|activity|health)/.test(path);
     const isTasks = path.startsWith("/tasks");
     let wasBusy = mode.dataset.busy === "1", lastAct = null, lastSwap = 0, doneTimer = null, swapping = false,
         lastSig = null;
@@ -410,6 +410,53 @@
     } catch (err) { toast(err.message, true); }
   });
 
+  // ---------------------------------------------------------- Health: Test Whisper
+  const tw = $("#test-whisper");
+  if (tw) tw.addEventListener("click", async () => {
+    const out = $("#whisper-out");
+    tw.disabled = true; out.textContent = "Running… (up to a minute the first time)";
+    try { const r = await api("/api/checks/whisper"); out.textContent = (r.ok ? "Works: " : "Problem: ") + r.msg; }
+    catch (err) { out.textContent = err.message; }
+    tw.disabled = false;
+  });
+
+  // ---------------------------------------------------------- Settings: Prefer dubbed releases
+  $$("[data-cf]").forEach((box) => {
+    const a = box.dataset.cf, st = $(".cf-state", box), list = $(".cf-profiles", box);
+    const rm = $(".cf-remove", box), ap = $(".cf-apply", box);
+    async function load() {
+      try {
+        const r = await (await fetch("/api/customformat/" + a, { credentials: "same-origin" })).json();
+        if (r.error) throw new Error(r.error);
+        if (r.supported === false) { st.textContent = "This version has no custom formats (Sonarr needs v4)."; ap.disabled = true; return; }
+        const on = r.profiles.filter((p) => p.score > 0);
+        st.textContent = r.exists ? (on.length ? "Scored in " + on.length + " profile" + (on.length === 1 ? "" : "s") + "." : "Added, but scored 0 everywhere.") : "Not added yet.";
+        rm.hidden = !r.exists;
+        list.replaceChildren(...r.profiles.map((p) => {
+          const l = el("label", "btn sm", ""); l.style.cursor = "pointer";
+          const c = document.createElement("input"); c.type = "checkbox"; c.value = p.id; c.checked = p.score > 0 || !r.exists;
+          l.append(c, document.createTextNode(" " + p.name + (p.score ? " (score " + p.score + ")" : "")));
+          return l;
+        }));
+      } catch (err) { st.textContent = "Couldn't read " + a + ": " + err.message; }
+    }
+    ap.addEventListener("click", async () => {
+      ap.disabled = true;
+      try {
+        const ids = $$("input[type=checkbox]:checked", list).map((c) => c.value);
+        const r = await api("/api/customformat/" + a, { profiles: ids, score: $(".cf-score", box).value });
+        toast(r.msg); await load();
+      } catch (err) { toast(err.message, true); }
+      ap.disabled = false;
+    });
+    rm.addEventListener("click", async () => {
+      if (!confirm("Remove Dubbarr's custom format from " + a + " (and its scores)?")) return;
+      try { const r = await api("/api/customformat/" + a, { remove: true }); toast(r.msg); await load(); }
+      catch (err) { toast(err.message, true); }
+    });
+    load();
+  });
+
   // ---------------------------------------------------------- filter editor
   const fe = $("#filter-editor");
   if (fe) {
@@ -553,26 +600,6 @@
     if (rk) rk.addEventListener("click", async () => {
       if (!confirm("Make a new API key?\n\nUpdate it afterwards in Subarr (Settings → Dubbarr) and in the Sonarr/Radarr webhook URLs.")) return;
       try { await api("/api/settings/regenerate-key"); location.reload(); } catch (err) { toast(err.message, true); }
-    });
-    const dg = $("#run-diag");
-    if (dg) dg.addEventListener("click", async () => {
-      const box = $("#diag-out");
-      box.textContent = "Running… (Whisper can take up to a minute the first time)";
-      dg.disabled = true;
-      try {
-        const r = await api("/api/diagnostics");
-        box.replaceChildren(...r.checks.map((c) => {
-          const row = document.createElement("div");
-          row.className = "row"; row.style.padding = "4px 0"; row.style.alignItems = "flex-start";
-          const b = document.createElement("span");
-          b.className = "badge " + (c.ok ? "b-ok" : "b-miss"); b.textContent = c.ok ? "OK" : "Problem";
-          const t = document.createElement("span"); t.className = "t";
-          const n = document.createElement("span"); n.textContent = c.name;
-          const m = document.createElement("small"); m.textContent = c.msg; m.style.overflowWrap = "anywhere";
-          t.append(n, m); row.append(b, t); return row;
-        }));
-      } catch (err) { box.textContent = err.message; }
-      dg.disabled = false;
     });
     const cr = $("#save-creds");
     if (cr) cr.addEventListener("click", async () => {

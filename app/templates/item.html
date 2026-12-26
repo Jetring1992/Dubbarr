@@ -89,6 +89,21 @@
 </div>
 {% endif %}
 {% if preview_error %}<div class="card empty">{{ preview_error }}</div>{% endif %}
+{% if unlinked %}
+<div class="card pad unlinked">
+  <h2 style="margin:0 0 4px">{{ unlinked|length }} file{{ 's' if unlinked|length != 1 }} in the folder {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} hasn't linked</h2>
+  <p class="sub" style="margin:0 0 8px">{{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} calls {{ 'these episodes' if app_name == 'sonarr' else 'this movie' }} Missing, so Dubbarr can't check {{ 'them' if app_name == 'sonarr' else 'it' }}. Import asks {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} to link the file where it is, filling in the language from the file if {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} couldn't tell.</p>
+  {% for u in unlinked %}
+  <div class="urow">
+    <div class="t"><span class="mono" style="overflow-wrap:anywhere">{{ u.rel }}</span>
+      <small>{% if u.info.labels %}{{ u.info.labels|join(', ') }} · {% endif %}{{ 'quality unknown (guessed from the video)' if u.info.quality == 'Unknown' else u.info.quality }}{% if u.info.languages %} · {{ u.info.languages|join(', ') }}{% else %} · language unknown (Dubbarr reads it from the file){% endif %}{% if u.info.size %} · {{ '%.2f'|format(u.info.size / 1073741824) }} GB{% endif %}</small>
+      {% for rj in u.info.rejections %}<small class="warn">{{ rj }}</small>{% endfor %}</div>
+    {% if u.info.matched %}<button class="btn sm pri" data-post="/api/unlinked/import" data-body='{{ {"app": app_name, "path": u.path}|tojson }}' data-done="Importing: this page updates when it's done">Import</button>
+    {% else %}<span class="sub">{{ 'Sonarr can\'t tell which episode this is: match it in Sonarr → Wanted → Manual Import.' if app_name == 'sonarr' else 'Radarr couldn\'t match it: use Radarr → Wanted → Manual Import.' }}</span>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
 
 {% if app_name == 'sonarr' and ((seasons|length > 1) or (not slots and preview|map(attribute='season')|unique|list|length > 1)) %}<div class="seasonbar"><button type="button" class="btn sm" data-toggle-all="details.srow.season">Expand all</button></div>{% endif %}
 {# ---------------- seasons from Dubbarr's checks (monitored) ---------------- #}
@@ -179,7 +194,7 @@
   </div>
 </details>
 {% else %}
-{% if not preview_error %}<div class="card empty">No files yet.</div>{% endif %}
+{% if not preview_error and not unlinked %}<div class="card empty">No files yet.<button class="btn sm" data-post="/api/unlinked/scan" data-body='{{ {"app": app_name, "item_id": item.item_id}|tojson }}' data-done="Looking in the folder: this page updates when it's done" title="If a file is in the folder but {{ 'Sonarr' if app_name == 'sonarr' else 'Radarr' }} says Missing">Look in the folder</button></div>{% endif %}
 {% endfor %}
 {% endif %}
 

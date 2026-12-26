@@ -788,9 +788,137 @@ with TestClient(app, base_url="http://localhost") as c:
     check("Controlled by Subarr: keeping all subtitles" in c.get("/settings").text, "settings: keeping all subtitles")
     peer_mod.configured, peer_mod.has, peer_mod.subs_policy = real
 
+    # ---- unlinked files: in the folder, but Sonarr/Radarr say Missing
+    import re as _re
+    import subprocess as _sp2
+    from app import unlinked as unl
+    from app import customformat as cfm
+    from app import health as hl
+    unl.MIN_SIZE = 0  # the test videos are tiny
+    mroot = tempfile.mkdtemp(prefix="dubbarr-movies-")
+    mdir = os.path.join(mroot, "One Piece 3D2Y")
+    os.makedirs(os.path.join(mdir, ".dubbarr-recycle"))
+    mfile = os.path.join(mdir, "One Piece 3D2Y.mkv")
+    _sp2.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=1920x1080:d=1", "-f", "lavfi", "-i",
+              "sine=f=300:d=1", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-metadata:s:a:0",
+              "language=eng", "-shortest", "-y", mfile], check=True)
+    mock_arr.S["movies"].append({"id": 9, "title": "One Piece 3D2Y", "sortTitle": "one piece 3d2y", "year": 2014,
+                                 "tags": [], "genres": ["Animation"], "rootFolderPath": mroot, "qualityProfileId": 1,
+                                 "studio": "Toei", "originalLanguage": {"name": "Japanese"}, "hasFile": False,
+                                 "monitored": True, "path": mdir})
+    mock_arr.S["manual"][mdir] = [
+        {"path": mfile, "relativePath": "One Piece 3D2Y.mkv", "size": 1_380_000_000, "movie": {"id": 9},
+         "quality": {"quality": {"id": 0, "name": "Unknown"}}, "languages": [{"id": 0, "name": "Unknown"}],
+         "rejections": []},
+        {"path": os.path.join(mdir, ".dubbarr-recycle", "old.mkv"), "relativePath": ".dubbarr-recycle/old.mkv",
+         "size": 2_000_000_000, "movie": {"id": 9}, "quality": {"quality": {"id": 7, "name": "Bluray-1080p"}},
+         "languages": [{"id": 8, "name": "Japanese"}], "rejections": []}]
+    mock_arr.S["manual"]["/tv/Some Show"] = [
+        {"path": "/tv/Some Show/Some.Show.Pilot.mkv", "relativePath": "Some.Show.Pilot.mkv", "size": 900_000_000,
+         "series": {"id": 2}, "episodes": [], "quality": {"quality": {"id": 3, "name": "WEBDL-1080p"}},
+         "languages": [{"id": 1, "name": "English"}], "rejections": [{"reason": "Unable to parse episode", "type": "permanent"}]}]
+    engine.job_sync("radarr")
+    it9 = db.q1("SELECT * FROM items WHERE app='radarr' AND item_id=9")
+    check(unl.worth_asking("radarr", it9), "a movie Radarr calls Missing, with a video in its folder, is looked at")
+    check(not unl.worth_asking("radarr", db.q1("SELECT * FROM items WHERE app='radarr' AND item_id=7")),
+          "a movie that has its file isn't")
+    os.rename(mfile, mfile + ".away")
+    check(not unl.worth_asking("radarr", it9), "an empty folder isn't asked about (no Manual Import call)")
+    os.rename(mfile + ".away", mfile)
+    n = engine.job_find_unlinked()
+    rows9 = unl.rows("radarr", 9)
+    check(len(rows9) == 1 and rows9[0]["rel"] == "One Piece 3D2Y.mkv", "the stray file is found; Dubbarr's recycle folder is skipped")
+    show_rows = unl.rows("sonarr", 2)
+    check(len(show_rows) == 1 and not show_rows[0]["info"]["matched"], "a file Sonarr can't match is listed as needing a match")
+    check(n == 2 and unl.count() == 2 and db.q1("SELECT 1 FROM activity WHERE title LIKE '%aren''t linked%'"), "found files are logged")
+    page = c.get("/item/radarr/9").text
+    if os.environ.get("DUBBARR_SNAP"):
+        for name, url in (("health", "/health"), ("movie", "/item/radarr/9")):
+            open(os.path.join(os.environ["DUBBARR_SNAP"], name + ".html"), "w").write(c.get(url).text)
+    check("hasn't linked" in page and "/api/unlinked/import" in page, "the movie page offers Import")
+    check("Match it in Sonarr" in c.get("/item/sonarr/2").text or "match it in Sonarr" in c.get("/item/sonarr/2").text,
+          "an unmatched episode file says to match it in Sonarr")
+    r = c.post("/api/unlinked/import", headers=h, json={"app": "radarr", "path": "/etc/passwd"})
+    check(r.status_code == 400, "only files Dubbarr found can be imported")
+    r = c.post("/api/unlinked/import", headers=h, json={"app": "radarr", "path": mfile})
+    check(r.status_code == 200 and any(j[1][0] == "import_unlinked" for j in engine.lanes["urgent"]), "Import queues the import")
+    engine.cancel(kind="import_unlinked")
+    settings.set("dry_run", True)
+    engine.job_import_unlinked("radarr", 9, mfile)
+    check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%would import%'") and unl.count() == 2, "dry run only logs the import")
+    settings.set("dry_run", False)
+    mock_arr.calls.clear()
+    engine.job_import_unlinked("radarr", 9, mfile)
+    mi = [x[1] for x in mock_arr.calls if x[0] == "command" and x[1].get("name") == "ManualImport"]
+    f0 = mi[0]["files"][0] if mi else {}
+    check(f0.get("movieId") == 9 and [x["name"] for x in f0.get("languages", [])] == ["English"],
+          "Unknown language is filled in from the file (English), not the movie's original language")
+    check((f0.get("quality") or {}).get("quality", {}).get("name") == "WEBDL-1080p", "Unknown quality is guessed from the video height")
+    check(not unl.rows("radarr", 9) and db.q1("SELECT 1 FROM activity WHERE title LIKE '%file imported%'"), "imported: off the list, logged")
+    check((db.jload(db.q1("SELECT meta FROM items WHERE app='radarr' AND item_id=9")["meta"], {}) or {}).get("has_file"),
+          "the movie is re-read from Radarr after importing")
+    engine.job_import_unlinked("sonarr", 2, "/tv/Some Show/Some.Show.Pilot.mkv")
+    check(db.q1("SELECT 1 FROM activity WHERE title LIKE '%import failed%' AND message LIKE '%which episode%'"),
+          "an episode Sonarr can't match isn't imported blindly")
+    mock_arr.S["manual"].clear()
+    engine.job_find_unlinked()
+    check(unl.count() == 0, "the list clears once nothing is left to import")
+    settings.set("dry_run", True)
+
+    # ---- Health
+    r = c.get("/health")
+    check(r.status_code == 200 and "Sonarr connection" in r.text and "Unlinked files" in r.text, "Health page renders")
+    checks = c.get("/api/checks").json()["checks"]
+    tvroot = next((x for x in checks if x["name"] == "Folder /tv"), None)
+    check(tvroot and tvroot["state"] == "error" and "path mapping" in tvroot["fix"].lower(),
+          "a root folder Dubbarr can't see is a problem, with the fix")
+    check(any(x["name"] == "Sonarr connection" and x["state"] == "ok" for x in checks), "connections are checked")
+    check(anon.get("/api/checks").status_code in (401, 403), "Health details need a login")
+    check(anon.get("/api/health").status_code == 200, "the container health check stays public")
+    check(hl.LAST["errors"] >= 1 and 'href="/health"' in c.get("/series").text, "sidebar links Health with a problem count")
+    settings.set("plex_url", "http://127.0.0.1:1")
+    settings.set("plex_token", "x")
+    check(next(x for x in hl.run() if x["name"] == "Plex")["state"] == "error", "Plex unreachable is reported")
+    settings.set("plex_url", "")
+
+    # ---- Prefer dubbed releases (custom format)
+    st = c.get("/api/customformat/sonarr").json()
+    check(st.get("supported") and not st.get("exists") and len(st.get("profiles", [])) == 2, "custom format status")
+    r = c.post("/api/customformat/sonarr", headers=h, json={"profiles": [1], "score": 150})
+    cfs = list(mock_arr.S["cfs"].values())
+    check(r.status_code == 200 and len(cfs) == 1 and cfs[0]["name"] == "Dubbarr: English audio", "custom format created")
+    specs = {sp["implementation"]: sp for sp in cfs[0]["specifications"]} if cfs else {}
+    lv = next((f["value"] for f in specs.get("LanguageSpecification", {}).get("fields", []) if f["name"] == "value"), None)
+    rx = next((f["value"] for f in specs.get("ReleaseTitleSpecification", {}).get("fields", []) if f["name"] == "value"), "")
+    check(lv == 1, "matches releases Sonarr parses as English")
+    crx = _re.compile(rx)
+    check(all(crx.search(t) for t in ("Show.S01E02.1080p.Dual.Audio-GroupC", "Show.S01E02.ENG.Dub-GroupE", "Show.2014.English.1080p"))
+          and not crx.search("Show.S01E02.1080p.MULTi-SUB-GroupS") and not crx.search("Show.S01E02.1080p.WEB-Group"),
+          "the name pattern matches dub releases, not Multi-Subs or plain ones")
+    sc = {p["id"]: next((i["score"] for i in p["formatItems"] if i["format"] == cfs[0]["id"]), 0) for p in mock_arr.S["profiles"]}
+    check(sc == {1: 150, 2: 0}, "scored in the ticked profile only")
+    c.post("/api/customformat/sonarr", headers=h, json={"profiles": [2], "score": 120})
+    cid = list(mock_arr.S["cfs"])[0]
+    sc = {p["id"]: next((i["score"] for i in p["formatItems"] if i["format"] == cid), 0) for p in mock_arr.S["profiles"]}
+    check(len(mock_arr.S["cfs"]) == 1 and sc == {1: 0, 2: 120}, "applying again updates it, no duplicate")
+    settings.set("primary_language", "spa")
+    c.post("/api/customformat/sonarr", headers=h, json={"profiles": [2], "score": 120})
+    names = [x["name"] for x in mock_arr.S["cfs"].values()]
+    check(names == ["Dubbarr: Spanish audio"], "a new primary language replaces the old format")
+    settings.set("primary_language", "eng")
+    r = c.post("/api/customformat/sonarr", headers=h, json={"remove": True})
+    check(r.status_code == 200 and not mock_arr.S["cfs"] and
+          all(not p["formatItems"] for p in mock_arr.S["profiles"]), "Remove takes the format and its scores away")
+    mock_arr.S["no_cf"] = True
+    check(c.get("/api/customformat/sonarr").json().get("supported") is False, "Sonarr v3 (no custom formats) is detected")
+    check(c.post("/api/customformat/sonarr", headers=h, json={"profiles": [1]}).status_code == 502, "and Apply says so")
+    mock_arr.S["no_cf"] = False
+    check("Prefer dubbed releases" in c.get("/settings").text, "settings shows Prefer dubbed releases")
+    shutil.rmtree(mroot, ignore_errors=True)
+
     # ---- pages render
     for p in ["/series", "/movies", "/item/sonarr/1", "/queue?tab=missing", "/queue?tab=waiting", "/activity",
-              "/groups", "/filters", "/filters?id=new", "/settings"]:
+              "/groups", "/filters", "/filters?id=new", "/settings", "/health", "/item/radarr/9"]:
         r = c.get(p)
         check(r.status_code == 200, f"page {p} renders")
     check("default-src 'self'" in c.get("/series").headers.get("content-security-policy", ""), "CSP header set")

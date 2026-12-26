@@ -69,6 +69,11 @@ def fresh_state():
         "moviefiles": {7: [{"id": 700, "movieId": 7, "path": "/movies/x/x.mkv", "sceneName": "Some.Anime.Movie.2023-GroupZ",
                             "releaseGroup": "GroupZ", "mediaInfo": {"audioLanguages": "Japanese"}}]},
         "movie_releases": [],
+        "manual": {},
+        "roots": [{"id": 1, "path": "/tv"}],
+        "cfs": {},
+        "profiles": [{"id": 1, "name": "Anime 1080p", "formatItems": [], "minFormatScore": 0},
+                     {"id": 2, "name": "HD-1080p", "formatItems": [], "minFormatScore": 0}],
         "movie_history": [],
     }
 
@@ -101,7 +106,7 @@ def tags():
 
 @app.get("/api/v3/qualityprofile")
 def qp():
-    return [{"id": 1, "name": "Anime 1080p"}]
+    return S["profiles"]
 
 
 @app.get("/api/v3/config/downloadclient")
@@ -175,8 +180,109 @@ async def grab(request: Request):
 
 @app.post("/api/v3/command")
 async def command(request: Request):
-    rec("command", await request.json())
+    body = await request.json()
+    rec("command", body)
+    if body.get("name") == "ManualImport":
+        for f in body.get("files") or []:
+            for folder, entries in S["manual"].items():
+                entries[:] = [e for e in entries if e["path"] != f["path"]]
+            if f.get("movieId"):
+                for m in S["movies"]:
+                    if m["id"] == f["movieId"]:
+                        m["hasFile"] = True
+    return {"id": 900 + len(calls), "name": body.get("name"), "status": "queued"}
+
+
+@app.get("/api/v3/command/{cid}")
+def command_status(cid: int):
+    return {"id": cid, "status": S.get("command_status", "completed")}
+
+
+@app.get("/api/v3/rootfolder")
+def rootfolders():
+    return S["roots"]
+
+
+@app.get("/api/v3/language")
+def langs():
+    return [{"id": 0, "name": "Unknown"}, {"id": 1, "name": "English"}, {"id": 8, "name": "Japanese"},
+            {"id": 3, "name": "Spanish"}]
+
+
+@app.get("/api/v3/qualitydefinition")
+def qdefs():
+    return [{"quality": {"id": 3, "name": "WEBDL-1080p", "source": "webdl", "resolution": 1080}},
+            {"quality": {"id": 7, "name": "Bluray-1080p", "source": "bluray", "resolution": 1080}},
+            {"quality": {"id": 5, "name": "WEBDL-720p", "source": "webdl", "resolution": 720}}]
+
+
+@app.get("/api/v3/manualimport")
+def manualimport(folder: str, movieId: int = 0, seriesId: int = 0, filterExistingFiles: str = ""):
+    rec("manualimport", folder)
+    return S["manual"].get(folder.rstrip("/"), [])
+
+
+@app.get("/api/v3/movie/{mid}")
+def movie(mid: int):
+    return next((m for m in S["movies"] if m["id"] == mid), {})
+
+
+@app.get("/api/v3/series/{sid}")
+def one_series(sid: int):
+    return next((x for x in S["series"] if x["id"] == sid), {})
+
+
+@app.get("/api/v3/customformat/schema")
+def cf_schema():
+    return [{"implementation": "LanguageSpecification", "implementationName": "Language",
+             "fields": [{"name": "value", "value": 0}, {"name": "exceptLanguage", "value": False}]},
+            {"implementation": "ReleaseTitleSpecification", "implementationName": "Release Title",
+             "fields": [{"name": "value", "value": ""}]}]
+
+
+@app.get("/api/v3/customformat")
+def cf_list():
+    if S.get("no_cf"):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"message": "not found"}, 404)
+    return list(S["cfs"].values())
+
+
+@app.post("/api/v3/customformat")
+async def cf_add(request: Request):
+    body = await request.json()
+    cid = max(S["cfs"] or [0]) + 1
+    body["id"] = cid
+    S["cfs"][cid] = body
+    for p in S["profiles"]:  # Sonarr/Radarr add every new format to every profile with score 0
+        p["formatItems"].append({"format": cid, "name": body["name"], "score": 0})
+    rec("cf_add", body)
+    return body
+
+
+@app.put("/api/v3/customformat/{cid}")
+async def cf_put(cid: int, request: Request):
+    body = await request.json()
+    S["cfs"][cid] = body
+    rec("cf_put", cid)
+    return body
+
+
+@app.delete("/api/v3/customformat/{cid}")
+def cf_del(cid: int):
+    S["cfs"].pop(cid, None)
+    for p in S["profiles"]:
+        p["formatItems"] = [i for i in p["formatItems"] if i["format"] != cid]
+    rec("cf_del", cid)
     return {}
+
+
+@app.put("/api/v3/qualityprofile/{pid}")
+async def qp_put(pid: int, request: Request):
+    body = await request.json()
+    S["profiles"] = [body if p["id"] == pid else p for p in S["profiles"]]
+    rec("qp_put", pid)
+    return body
 
 
 @app.get("/api/v3/mediacover/{iid}/{name}")

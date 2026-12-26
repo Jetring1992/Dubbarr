@@ -30,6 +30,7 @@
       <a href="/queue?tab=review" class="sub">Needs review {% if counts.review %}<span class="pill v">{{ counts.review }}</span>{% endif %}</a>
       <a href="/tasks" class="{{ 'on' if path.startswith('/tasks') }}">Tasks {% if queued %}<span class="pill {{ 'o' if paused else 'b' }}" title="{{ 'Paused · ' if paused }}{{ queued }} running or waiting">{{ queued }}</span>{% elif paused %}<span class="pill o">Paused</span>{% endif %}</a>
       <a href="/activity" class="{{ 'on' if path.startswith('/activity') }}">Activity</a>
+      <a href="/health" class="{{ 'on' if path.startswith('/health') }}">Health {% if health_bad %}<span class="pill o" title="{{ health_bad }} problem(s)">{{ health_bad }}</span>{% elif health_warn %}<span class="pill n" title="Warnings">{{ health_warn }}</span>{% endif %}</a>
       <a href="/groups" class="{{ 'on' if path.startswith('/groups') }}">Release groups</a>
       <a href="/filters" class="{{ 'on' if path.startswith('/filters') }}">Filters</a>
       <a href="/settings" class="{{ 'on' if path.startswith('/settings') }}">Settings</a>

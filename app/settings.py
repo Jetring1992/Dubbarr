@@ -58,6 +58,9 @@ DEFAULTS = {
     "plex_token": "",
     "plex_path_mappings": "",
     "last_backup": 0,
+    "last_unlinked": 0,
+    "cf_score": 100,                   # "Prefer dubbed releases" custom format score
+    "cf_profiles": {},                 # {"sonarr": [profile ids], "radarr": [...]} it was applied to
     "default_filters_done": False,
     "default_filter_fix_done": False,
 }

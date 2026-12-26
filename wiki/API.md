@@ -68,6 +68,24 @@ Lanes run in this order: **urgent** (your clicks: Try again, searches, Whisper c
 | POST | `/api/replaced/{id}/restore` | Put back a replaced file's original |
 | POST | `/api/strips/{id}/restore` | Put back a stripped file's original |
 
+## Health and unlinked files
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/checks` | Everything Health checks: `{"checks": [{group, name, state: ok\|warn\|error\|off, detail, fix}], "unlinked": [...]}` |
+| POST | `/api/checks/whisper` | Run Whisper on a sample: `{"ok", "msg"}` |
+| POST | `/api/unlinked/scan` | `{}` look everywhere, or `{"app", "item_id"}` one folder |
+| POST | `/api/unlinked/import` | `{"app", "path"}` one listed file, or `{"all": true}` every matched one |
+
+`GET /api/health` stays a plain `{"status": "ok"}` for Docker's health check, with no login.
+
+## Prefer dubbed releases
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/customformat/{sonarr,radarr}` | Whether the format exists, and each quality profile's score |
+| POST | `/api/customformat/{sonarr,radarr}` | `{"profiles": [ids], "score": 100}` apply, or `{"remove": true}` |
+
 ## Webhooks
 
 `POST /api/webhook/sonarr` and `/api/webhook/radarr` (with `?apikey=`): point Sonarr/Radarr's *Connect → Webhook* here (On Import, On Upgrade, On Series/Movie Added).
