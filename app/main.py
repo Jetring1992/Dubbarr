@@ -19,7 +19,7 @@ from . import engine as engine_mod
 from . import health as health_mod
 from .engine import engine
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
